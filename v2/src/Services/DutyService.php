@@ -24,7 +24,8 @@ use PDO;
  * Rotation (generate()): a least-recently-assigned cyclic queue. Slots are processed in date/time
  * order (rooms in seating order within a slot); each takes the first eligible staff from the front
  * of the queue and moves them to the back. Staff skipped because they were ineligible (on leave,
- * over the daily limit, own-department paper in the slot) keep their place at the front, so they
+ * over the daily limit, at their cycle limit for their designation — Assistant Professor 8,
+ * Associate Professor 6, Professor 4 — or own-department paper in the slot) keep their place at the front, so they
  * are first in line for the next slot they can take. That keeps duty counts even and the order
  * cyclic. The starting order puts staff with the fewest duties in earlier PUBLISHED rosters first,
  * so the rotation carries on across exam cycles instead of restarting.
@@ -45,6 +46,13 @@ class DutyService
         'per_room_small' => ['int', 'min:1', 'max:10'],
         'per_room_large' => ['int', 'min:1', 'max:10'],
         'exclude_own_department' => ['bool'],
+    ];
+
+    /** Most duties (invigilator + reserve) one person may get in an exam cycle, by designation. */
+    public const MAX_DUTIES_BY_DESIGNATION = [
+        'Assistant Professor' => 8,
+        'Associate Professor' => 6,
+        'Professor' => 4,
     ];
 
     public const ROOM_NAME_MAX = 60;
@@ -136,6 +144,35 @@ class DutyService
     public static function required(array $roster, int $students): int
     {
         return max($roster['min_per_slot'], (int) ceil($students / max(1, $roster['students_per_invigilator'])));
+    }
+
+    /**
+     * Canonical designation for the duty cap, or null when no cap applies (other / blank designations).
+     * Accepts common variants: "Asst. Prof.", "Assoc. Professor", "Professor & Head", "Prof.".
+     */
+    public static function capDesignation(?string $designation): ?string
+    {
+        $d = strtolower(trim((string) preg_replace('/[^a-z]+/i', ' ', (string) $designation)));
+        if ($d === '') {
+            return null;
+        }
+        if (preg_match('/\b(assistant|asst|asstt)\b/', $d) && preg_match('/\bprof/', $d)) {
+            return 'Assistant Professor';
+        }
+        if (preg_match('/\b(associate|assoc)\b/', $d) && preg_match('/\bprof/', $d)) {
+            return 'Associate Professor';
+        }
+        if (preg_match('/\bprof(essor)?\b/', $d) && !preg_match('/\b(visiting|guest|adjunct|emeritus)\b/', $d)) {
+            return 'Professor';
+        }
+        return null;
+    }
+
+    /** Duty cap for the cycle by designation, or null for no cap. */
+    public static function maxDuties(?string $designation): ?int
+    {
+        $canon = self::capDesignation($designation);
+        return $canon !== null ? self::MAX_DUTIES_BY_DESIGNATION[$canon] : null;
     }
 
     /** Teachers for one room / class of the seating allotment. */
@@ -359,6 +396,7 @@ class DutyService
                 'staff_id' => (int) $s['id'], 'employee_code' => $s['employee_code'], 'name' => $s['name'],
                 'designation' => $s['designation'], 'email' => $s['email'], 'phone' => $s['phone'],
                 'department_name' => $s['department_name'], 'is_active' => (int) $s['is_active'],
+                'max_duties' => self::maxDuties($s['designation']),
                 'invigilator' => 0, 'reserve' => 0, 'total' => 0, 'duties' => [],
             ];
         }
@@ -562,8 +600,9 @@ class DutyService
                 throw new HttpException(422, 'NO_EXAMS', 'This exam cycle has no scheduled exams yet');
             }
             $staff = [];
-            foreach ($pdo->query('SELECT id, employee_code, department_id FROM staff WHERE is_active = 1')->fetchAll() as $s) {
-                $staff[(int) $s['id']] = ['code' => $s['employee_code'], 'dept' => $s['department_id'] !== null ? (int) $s['department_id'] : null];
+            foreach ($pdo->query('SELECT id, employee_code, department_id, designation FROM staff WHERE is_active = 1')->fetchAll() as $s) {
+                $staff[(int) $s['id']] = ['code' => $s['employee_code'], 'dept' => $s['department_id'] !== null ? (int) $s['department_id'] : null,
+                    'cap' => self::maxDuties($s['designation'])];
             }
             if (!$staff) {
                 throw new HttpException(422, 'NO_STAFF', 'Add staff in Admin > Duty Staff before generating duties');
@@ -598,6 +637,7 @@ class DutyService
             $pdo->prepare('DELETE FROM duty_assignments WHERE roster_id = :r AND is_manual = 0')->execute(['r' => $roster['id']]);
             $manual = [];
             $dayCount = [];
+            $totalCount = [];
             foreach (self::assignments($pdo, $roster['id']) as $a) {
                 $k = self::key($a['exam_date'], $a['time_slot_id']);
                 if (!isset($slots[$k])) {
@@ -606,6 +646,7 @@ class DutyService
                 }
                 $manual[$k][] = $a;
                 $dayCount[$a['staff_id']][$a['exam_date']] = ($dayCount[$a['staff_id']][$a['exam_date']] ?? 0) + 1;
+                $totalCount[$a['staff_id']] = ($totalCount[$a['staff_id']] ?? 0) + 1;
             }
             $keptManual = array_sum(array_map('count', $manual));
 
@@ -677,6 +718,7 @@ class DutyService
                         }
                         if (isset($taken[$id])
                             || ($dayCount[$id][$date] ?? 0) >= $roster['max_per_day']
+                            || ($staff[$id]['cap'] !== null && ($totalCount[$id] ?? 0) >= $staff[$id]['cap'])
                             || self::isUnavailable($unavailable, $id, $date, $slotId)
                             || ($roster['exclude_own_department'] && $staff[$id]['dept'] !== null && isset($slotDepts[$staff[$id]['dept']]))) {
                             continue;
@@ -684,6 +726,7 @@ class DutyService
                         $picked[] = $id;
                         $taken[$id] = true;
                         $dayCount[$id][$date] = ($dayCount[$id][$date] ?? 0) + 1;
+                        $totalCount[$id] = ($totalCount[$id] ?? 0) + 1;
                     }
                     foreach ($picked as $id) {
                         $insert->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $b['room']['id'] ?? null,
@@ -711,7 +754,7 @@ class DutyService
 
     private static function staffOrFail(PDO $pdo, int $staffId): array
     {
-        $stmt = $pdo->prepare('SELECT id, employee_code, name, department_id, is_active FROM staff WHERE id = :id');
+        $stmt = $pdo->prepare('SELECT id, employee_code, name, designation, department_id, is_active FROM staff WHERE id = :id');
         $stmt->execute(['id' => $staffId]);
         $s = $stmt->fetch();
         if (!$s) {
@@ -757,6 +800,15 @@ class DutyService
         $warnings = [];
         if (count($sameDay) >= $roster['max_per_day']) {
             $warnings[] = "{$staff['name']} already has " . count($sameDay) . " duty(ies) on " . ddmmyyyy($slot['exam_date']) . " (daily limit {$roster['max_per_day']})";
+        }
+        $cap = self::maxDuties($staff['designation'] ?? null);
+        if ($cap !== null) {
+            $stmt = $pdo->prepare('SELECT COUNT(*) FROM duty_assignments WHERE roster_id = :r AND staff_id = :s' . $ignore);
+            $stmt->execute(['r' => $roster['id'], 's' => $staff['id']]);
+            $have = (int) $stmt->fetchColumn();
+            if ($have >= $cap) {
+                $warnings[] = "{$staff['name']} already has {$have} duties this cycle (limit {$cap} for " . self::capDesignation($staff['designation']) . ')';
+            }
         }
         $map = self::unavailabilityMap($pdo, $slot['exam_date'], $slot['exam_date']);
         if (self::isUnavailable($map, (int) $staff['id'], $slot['exam_date'], $slot['time_slot_id'])) {
@@ -897,6 +949,10 @@ class DutyService
             }
             if (($sameDay[$sid] ?? 0) >= $roster['max_per_day']) {
                 $flags[] = 'Daily limit reached';
+            }
+            $cap = self::maxDuties($s['designation']);
+            if ($cap !== null && ($total[$sid] ?? 0) >= $cap) {
+                $flags[] = "Cycle limit reached ({$cap})";
             }
             if (self::isUnavailable($unavailable, $sid, $date, $slotId)) {
                 $flags[] = 'Unavailable';

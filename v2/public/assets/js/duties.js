@@ -594,7 +594,10 @@ function renderLoad() {
     el('td', { class: 'small' }, l.department_name || '—'),
     el('td', {}, String(l.invigilator)),
     el('td', {}, String(l.reserve)),
-    el('td', { class: 'fw-semibold' }, String(l.total)),
+    el('td', {
+      class: `fw-semibold${l.max_duties != null && l.total > l.max_duties ? ' text-danger' : ''}`,
+      title: l.max_duties != null ? `Limit for ${l.designation}: ${l.max_duties}` : 'No limit for this designation',
+    }, l.max_duties != null ? `${l.total} / ${l.max_duties}` : String(l.total)),
     el('td', { class: 'small' }, l.duties.map((d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${d.role === 'RESERVE' ? ' (R)' : ''}`).join('; ')),
     el('td', { class: 'text-end' }, l.total > 0
       ? el('button', {
