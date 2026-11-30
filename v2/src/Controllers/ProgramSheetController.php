@@ -51,6 +51,20 @@ class ProgramSheetController
         return $program;
     }
 
+    /**
+     * Adds $n to the number at the end of a serial, keeping its zero padding:
+     * "CUJ/Exam/2026/045" + 2 -> "CUJ/Exam/2026/047". A serial that does not end
+     * in digits (or none at all) is returned unchanged.
+     */
+    private static function serialPlus(?string $serial, int $n): ?string
+    {
+        if ($serial === null || $n === 0 || !preg_match('/^(.*?)(\d+)$/s', $serial, $m)) {
+            return $serial;
+        }
+        $next = (string) ((int) $m[2] + $n);
+        return $m[1] . str_pad($next, strlen($m[2]), '0', STR_PAD_LEFT);
+    }
+
     private static function department(int $departmentId): array
     {
         $stmt = Db::conn()->prepare('SELECT id, name, code FROM departments WHERE id = :id LIMIT 1');
@@ -175,9 +189,11 @@ class ProgramSheetController
             'semester' => null, 'examType' => $q['exam_type'],
         ];
         // One datesheet per department, each listing all its programs/semesters.
+        // With several departments, each sheet gets its own serial: the entered one, then +1, +2, …
         $sheets = [];
-        foreach ($byDept as $dept) {
+        foreach (array_values($byDept) as $i => $dept) {
             $sheets[] = $base + [
+                'serial' => self::serialPlus($extras['serial'], $i),
                 'departmentName' => $dept['departmentName'],
                 'programName' => $scope['program'] ? $scope['program']['name'] : null,
                 'rows' => $dept['rows'],
@@ -205,7 +221,7 @@ class ProgramSheetController
             $filename = "Datesheet_AllDepartments_AllPrograms_{$examLabel}_{$cycleSlug}.pdf";
         }
 
-        AuditService::log((int) $user['id'], 'PDF_EXPORT', 'datesheet_program', $entityId . '-' . $q['exam_type'], ['cycleId' => $q['cycle_id'], 'departments' => count($sheets)], $request->ip);
+        AuditService::log((int) $user['id'], 'PDF_EXPORT', 'datesheet_program', $entityId . '-' . $q['exam_type'], ['cycleId' => $q['cycle_id'], 'departments' => count($sheets), 'serial' => $extras['serial']], $request->ip);
 
         Response::streamPdf($pdfBinary, $filename, $download);
     }
