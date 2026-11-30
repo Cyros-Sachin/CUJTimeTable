@@ -13,7 +13,7 @@
 
 <div class="card-surface p-4 mb-4">
   <h3 class="h6 fw-semibold mb-1">Department &amp; program-wise date sheet</h3>
-  <p class="text-muted small mb-3">One consolidated date sheet covering every semester of the selected program.</p>
+  <p class="text-muted small mb-3">One consolidated date sheet covering every semester of the selected program. Choose <strong>All programs</strong> or <strong>All departments</strong> for a combined sheet (one page set per department).</p>
   <div class="row g-3 align-items-end">
     <div class="col-sm-5">
       <label class="form-label" for="deptSelect">Department</label>
