@@ -17,14 +17,17 @@ class Mailer
         return (getenv('SMTP_HOST') ?: '') !== '';
     }
 
-    /** @return array{sent:bool,error:?string} */
-    public static function send(string $to, string $subject, string $text, string $html): array
+    /**
+     * @param array<int,array{name:string,type:string,content:string}> $attachments
+     * @return array{sent:bool,error:?string}
+     */
+    public static function send(string $to, string $subject, string $text, string $html, array $attachments = []): array
     {
         if (!self::configured()) {
             return ['sent' => false, 'error' => 'Email is not configured (SMTP_HOST is empty)'];
         }
         try {
-            self::deliver($to, $subject, $text, $html);
+            self::deliver($to, $subject, $text, $html, $attachments);
             return ['sent' => true, 'error' => null];
         } catch (\Throwable $e) {
             error_log('[mailer] ' . $e->getMessage());
@@ -32,7 +35,7 @@ class Mailer
         }
     }
 
-    private static function deliver(string $to, string $subject, string $text, string $html): void
+    private static function deliver(string $to, string $subject, string $text, string $html, array $attachments = []): void
     {
         $host = (string) getenv('SMTP_HOST');
         $port = (int) (getenv('SMTP_PORT') ?: 587);
@@ -77,13 +80,28 @@ class Mailer
                 'Subject: =?UTF-8?B?' . base64_encode($subject) . '?=',
                 'Message-ID: <' . bin2hex(random_bytes(8)) . '@cuj.local>',
                 'MIME-Version: 1.0',
-                "Content-Type: multipart/alternative; boundary=\"{$boundary}\"",
             ];
-            $body = "--{$boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            $alternative = "--{$boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
                 . chunk_split(base64_encode($text))
                 . "--{$boundary}\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
                 . chunk_split(base64_encode($html))
                 . "--{$boundary}--\r\n";
+            if (!$attachments) {
+                $headers[] = "Content-Type: multipart/alternative; boundary=\"{$boundary}\"";
+                $body = $alternative;
+            } else {
+                // multipart/mixed: the text/html alternative first, then each attachment.
+                $mixed = 'm' . bin2hex(random_bytes(8));
+                $headers[] = "Content-Type: multipart/mixed; boundary=\"{$mixed}\"";
+                $body = "--{$mixed}\r\nContent-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n\r\n" . $alternative;
+                foreach ($attachments as $file) {
+                    $name = str_replace(['"', "\r", "\n"], '', $file['name']);
+                    $body .= "--{$mixed}\r\nContent-Type: {$file['type']}; name=\"{$name}\"\r\n"
+                        . "Content-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{$name}\"\r\n\r\n"
+                        . chunk_split(base64_encode($file['content']));
+                }
+                $body .= "--{$mixed}--\r\n";
+            }
             // base64 output never contains a leading '.', so no dot-stuffing is needed.
             fwrite($fp, implode("\r\n", $headers) . "\r\n\r\n" . $body . "\r\n.\r\n");
             self::expect($fp, [250]);

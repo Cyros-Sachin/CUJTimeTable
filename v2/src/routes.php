@@ -142,6 +142,7 @@ $router->get('/api/duties/candidates', [DutyController::class, 'candidates']);
 $router->get('/api/duties/excel', [DutyController::class, 'excel']);
 $router->get('/api/duties/chart-pdf', [DutyController::class, 'chartPdf']);
 $router->get('/api/duties/letters-pdf', [DutyController::class, 'lettersPdf']);
+$router->post('/api/duties/letters/email', [DutyController::class, 'emailLetter']);
 $router->post('/api/duties/assignments/swap', [DutyController::class, 'swapAssignments']);
 $router->post('/api/duties/assignments', [DutyController::class, 'addAssignment']);
 $router->put('/api/duties/assignments/{id}', [DutyController::class, 'replaceAssignment']);

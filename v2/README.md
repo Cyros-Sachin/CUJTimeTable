@@ -110,6 +110,12 @@ optional department / designation / email / phone; add one by one or import the 
 - **Exports**: Excel (duty chart, one row per duty, per-staff summary), the duty chart PDF and duty
   letters PDF (one page per person, or one person from the load table). The PDF serial/note dialog works
   as for date sheets.
+- **Email duty letters** (published roster + SMTP configured): *Email duty letters* above the load table
+  sends each person their own letter as a PDF attachment, with their duties listed in the email. Choose
+  "only not sent / failed / changed" or everyone; the page sends one by one with a progress bar and can
+  be stopped. The *Letter email* column shows Not sent / Sent (time) / Failed (hover for the error) /
+  Changed since sent (their duties changed after the email — send again) / No email. The send icon on a
+  row emails just that person. Every attempt is logged in `duty_letter_emails`.
 
 The "own department" option is strict: if most departments have papers in most sessions, the eligible
 pool per slot gets small and the page reports unfilled duties.

@@ -579,14 +579,169 @@ function applySearch() {
   });
 }
 
+// ---- Emailing duty letters -------------------------------------------------------------
+
+/** "2026-11-30 16:04:05" -> "30-11 16:04" */
+function shortStamp(ts) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(ts || '');
+  return m ? `${m[3]}-${m[2]} ${m[4]}:${m[5]}` : (ts || '');
+}
+
+const hasEmail = (l) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((l.email || '').trim());
+/** On duty, has an email, and was never sent / failed / duties changed since sending. */
+const needsLetter = (l) => l.total > 0 && hasEmail(l)
+  && (!l.letter_email?.status || l.letter_email.status === 'FAILED' || l.letter_email.changed);
+
+function letterStatusChip(l) {
+  if (l.total === 0) return '';
+  const s = l.letter_email || {};
+  if (!hasEmail(l)) return el('span', { class: 'chip chip-neutral', title: 'Add an email address in Admin > Duty Staff' }, 'No email');
+  if (!s.status) return el('span', { class: 'chip chip-neutral' }, 'Not sent');
+  if (s.status === 'FAILED') return el('span', { class: 'chip chip-reappear text-danger', title: `${shortStamp(s.sent_at)}: ${s.error || 'Sending failed'}` }, 'Failed');
+  if (s.changed) return el('span', { class: 'chip chip-reappear', title: `Sent ${shortStamp(s.sent_at)} to ${s.email}. Duties changed since then, send again.` }, 'Changed since sent');
+  return el('span', { class: 'chip chip-open', title: `Sent to ${s.email}` }, `Sent ${shortStamp(s.sent_at)}`);
+}
+
+/** Why emailing is not possible right now, or null when it is. */
+function emailBlockedReason() {
+  if (!overview.mail_configured) return 'Email is not set up on the server (SMTP settings in .env)';
+  if (!isPublished()) return 'Publish the duty roster before emailing letters';
+  return null;
+}
+
+let emailModalEl = null;
+
+/** Send dialog. targets: one staff_load row (single send) or null (bulk). */
+function openEmailDialog(single = null) {
+  if (emailModalEl) emailModalEl.remove();
+  const staffLoad = overview.staff_load;
+  const pending = staffLoad.filter(needsLetter);
+  const everyone = staffLoad.filter((l) => l.total > 0 && hasEmail(l));
+  const noEmail = staffLoad.filter((l) => l.total > 0 && !hasEmail(l));
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem('pdfOptions') || '{}'); } catch { saved = {}; }
+
+  const serial = el('input', { type: 'text', class: 'form-control form-control-sm', maxlength: '60', placeholder: 'Optional, e.g. CUJ/Exam/Invigilation/2026/12' });
+  serial.value = saved.serial || '';
+  const note = el('textarea', { class: 'form-control form-control-sm', rows: '2', maxlength: '2000', placeholder: 'Optional, printed at the end of the letter' });
+  note.value = saved.note || '';
+
+  const radios = single ? null : [
+    ['pending', `Only those not sent yet, failed, or whose duties changed (${pending.length})`, pending],
+    ['all', `Everyone on duty with an email (${everyone.length})`, everyone],
+  ].map(([value, label], i) => el('div', { class: 'form-check' }, [
+    el('input', { class: 'form-check-input', type: 'radio', name: 'emailWho', id: `emailWho_${value}`, value, ...(i === 0 ? { checked: 'checked' } : {}) }),
+    el('label', { class: 'form-check-label small', for: `emailWho_${value}` }, label),
+  ]));
+  const bar = el('div', { class: 'progress-bar', role: 'progressbar', style: 'width:0%' });
+  const progressWrap = el('div', { class: 'd-none' }, [
+    el('div', { class: 'progress mb-1', style: 'height:8px' }, bar),
+    el('div', { class: 'small text-muted', 'data-role': 'progress-text' }, ''),
+    el('ul', { class: 'small text-danger mb-0 mt-2 ps-3', 'data-role': 'failures' }, []),
+  ]);
+  const sendBtn = el('button', { type: 'button', class: 'btn btn-primary' }, [el('i', { class: 'bi bi-send me-1' }), 'Send']);
+  const stopBtn = el('button', { type: 'button', class: 'btn btn-outline-danger d-none' }, 'Stop');
+  const closeBtn = el('button', { type: 'button', class: 'btn btn-secondary', 'data-bs-dismiss': 'modal' }, 'Close');
+
+  emailModalEl = el('div', { class: 'modal fade', tabindex: '-1' }, el('div', { class: 'modal-dialog' }, el('div', { class: 'modal-content' }, [
+    el('div', { class: 'modal-header' }, [
+      el('h5', { class: 'modal-title' }, single ? `Email duty letter to ${single.name}` : 'Email duty letters'),
+      el('button', { type: 'button', class: 'btn-close', 'data-bs-dismiss': 'modal' }),
+    ]),
+    el('div', { class: 'modal-body' }, [
+      single
+        ? el('p', { class: 'small' }, `${single.total} duty(ies). The letter PDF goes to ${single.email}.`)
+        : el('div', { class: 'mb-3' }, [
+          el('p', { class: 'small mb-2' }, 'Each person gets their own duty letter as a PDF attachment, with their duties listed in the email.'),
+          ...radios,
+          noEmail.length ? el('div', { class: 'small text-muted mt-2' }, `${noEmail.length} staff on duty have no email address and will be skipped (add it in Admin > Duty Staff).`) : '',
+        ]),
+      el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Serial Number'), serial]),
+      el('div', { class: 'mb-3' }, [el('label', { class: 'form-label small mb-1' }, 'Note'), note]),
+      progressWrap,
+    ]),
+    el('div', { class: 'modal-footer' }, [stopBtn, closeBtn, sendBtn]),
+  ])));
+  document.body.appendChild(emailModalEl);
+  const modal = bootstrap.Modal.getOrCreateInstance(emailModalEl);
+  let stopped = false;
+  let sentAny = false;
+  stopBtn.addEventListener('click', () => { stopped = true; stopBtn.disabled = true; });
+  emailModalEl.addEventListener('hidden.bs.modal', () => {
+    stopped = true;
+    emailModalEl.remove();
+    emailModalEl = null;
+    if (sentAny) load();
+  });
+
+  sendBtn.addEventListener('click', async () => {
+    let targets = [single];
+    if (!single) {
+      const who = emailModalEl.querySelector('input[name="emailWho"]:checked')?.value;
+      targets = who === 'all' ? everyone : pending;
+    }
+    if (!targets.length) {
+      toast('Nobody to send to');
+      return;
+    }
+    try { sessionStorage.setItem('pdfOptions', JSON.stringify({ ...saved, serial: serial.value.trim(), note: note.value.trim() })); } catch { /* not remembered */ }
+    sendBtn.disabled = true;
+    stopBtn.classList.remove('d-none');
+    progressWrap.classList.remove('d-none');
+    emailModalEl.querySelectorAll('input, textarea').forEach((n) => { n.disabled = true; });
+    const text = progressWrap.querySelector('[data-role="progress-text"]');
+    const failures = progressWrap.querySelector('[data-role="failures"]');
+    let ok = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length && !stopped; i += 1) {
+      const l = targets[i];
+      text.textContent = `Sending ${i + 1} of ${targets.length}: ${l.name}…`;
+      try {
+        const res = await apiSend('POST', '/duties/letters/email', {
+          cycle_id: cycleId, staff_id: l.staff_id, serial: serial.value.trim(), note: note.value.trim(),
+        });
+        l.letter_email = res.data;
+        sentAny = true;
+        if (res.data.status === 'SENT') ok += 1;
+        else { failed += 1; failures.appendChild(el('li', {}, `${l.name}: ${res.data.error || 'failed'}`)); }
+      } catch (err) {
+        failed += 1;
+        failures.appendChild(el('li', {}, `${l.name}: ${err instanceof ApiError ? err.message : 'failed'}`));
+        if (err instanceof ApiError && ['MAIL_NOT_CONFIGURED', 'ROSTER_NOT_PUBLISHED'].includes(err.code)) break;
+      }
+      bar.style.width = `${Math.round(((i + 1) / targets.length) * 100)}%`;
+    }
+    text.textContent = `${stopped ? 'Stopped. ' : 'Done. '}${ok} sent${failed ? `, ${failed} failed` : ''}.`;
+    stopBtn.classList.add('d-none');
+    if (!single || failed) renderLoad();
+    if (single && !failed) {
+      toast(`Duty letter emailed to ${single.name}`);
+      modal.hide();
+    }
+  });
+  modal.show();
+}
+
 function renderLoad() {
   const wrap = $('loadWrap');
   wrap.innerHTML = '';
   const load = overview.staff_load;
+  const blocked = emailBlockedReason();
+  const onDuty = load.filter((l) => l.total > 0);
+  const sentOk = onDuty.filter((l) => l.letter_email?.status === 'SENT' && !l.letter_email.changed).length;
   wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
     el('h3', { class: 'h6 fw-semibold mb-0' }, 'Duty load per staff member'),
     el('span', { class: 'small text-muted' }, 'The rotation keeps these counts within one of each other unless staff are unavailable or limited.'),
   ]));
+  if (onDuty.length) {
+    wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-2' }, [
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-primary', title: blocked || 'Email each person their own duty letter',
+        ...(blocked ? { disabled: 'disabled' } : {}), onclick: () => openEmailDialog(),
+      }, [el('i', { class: 'bi bi-send me-1' }), 'Email duty letters']),
+      el('span', { class: 'small text-muted' }, blocked || `Letters emailed: ${sentOk} of ${onDuty.length} staff on duty`),
+    ]));
+  }
   if (!load.length) {
     wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No staff yet.'));
     return;
@@ -602,15 +757,22 @@ function renderLoad() {
       title: l.max_duties != null ? `Limit for ${l.designation}: ${l.max_duties}` : 'No limit for this designation',
     }, l.max_duties != null ? `${l.total} / ${l.max_duties}` : String(l.total)),
     el('td', { class: 'small' }, l.duties.map((d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${d.role === 'RESERVE' ? ' (R)' : ''}`).join('; ')),
-    el('td', { class: 'text-end' }, l.total > 0
-      ? el('button', {
-        type: 'button', class: 'btn btn-sm btn-link', title: 'Duty letter PDF',
-        onclick: () => downloadPdfWithOptions(`/api/duties/letters-pdf${buildQuery({ cycle_id: cycleId, staff_id: l.staff_id })}`),
-      }, el('i', { class: 'bi bi-envelope-paper' }))
+    el('td', { class: 'text-nowrap' }, letterStatusChip(l)),
+    el('td', { class: 'text-end text-nowrap' }, l.total > 0
+      ? [
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-link', title: 'Duty letter PDF',
+          onclick: () => downloadPdfWithOptions(`/api/duties/letters-pdf${buildQuery({ cycle_id: cycleId, staff_id: l.staff_id })}`),
+        }, el('i', { class: 'bi bi-envelope-paper' })),
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-link', title: blocked || (hasEmail(l) ? `Email letter to ${l.email}` : 'No email address'),
+          ...(blocked || !hasEmail(l) ? { disabled: 'disabled' } : {}), onclick: () => openEmailDialog(l),
+        }, el('i', { class: 'bi bi-send' })),
+      ]
       : ''),
   ]));
   wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Reserve', 'Total', 'Duties', ''].map((h) => el('th', {}, h)))),
+    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows),
   ])));
 }

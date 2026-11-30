@@ -11,6 +11,7 @@ use App\Core\Response;
 use App\Core\Validator;
 use App\Services\AuditService;
 use App\Services\DutyExportService;
+use App\Services\DutyLetterMailService;
 use App\Services\DutyService;
 use App\Services\PdfService;
 use App\Services\SeatingService;
@@ -48,7 +49,23 @@ class DutyController
     public function index(Request $request): void
     {
         Auth::requireRole('EXAM_CELL');
-        Response::json(DutyService::overview(self::cycleId($request)));
+        Response::json(DutyLetterMailService::annotate(DutyService::overview(self::cycleId($request))));
+    }
+
+    /**
+     * Emails one staff member their duty letter (PDF attached). The page calls this once per
+     * person, so a large batch shows progress and never hits the request time limit.
+     */
+    public function emailLetter(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = self::overviewWithDuties($request);
+        $data = Validator::validate($request->all(), ['staff_id' => ['required', 'int', 'min:1']]);
+        $extras = pdf_extras($user, $request->all()); // optional serial / note, same rules as the PDF downloads
+        $status = DutyLetterMailService::send($overview, $data['staff_id'], $extras, (int) $user['id']);
+        self::audit($user, 'DUTY_EMAIL_LETTER', (string) $overview['roster']['id'],
+            ['staff_id' => $data['staff_id'], 'status' => $status['status'], 'error' => $status['error']], $request);
+        Response::json($status);
     }
 
     public function updateSettings(Request $request): void
