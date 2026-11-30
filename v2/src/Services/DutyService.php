@@ -24,8 +24,8 @@ use PDO;
  * Rotation (generate()): a least-recently-assigned cyclic queue. Slots are processed in date/time
  * order (rooms in seating order within a slot); each takes the first eligible staff from the front
  * of the queue and moves them to the back. Staff skipped because they were ineligible (on leave,
- * over the daily limit, at their cycle limit for their designation — Assistant Professor 8,
- * Associate Professor 6, Professor 4 — or own-department paper in the slot) keep their place at the front, so they
+ * over the daily limit, at their cycle limit for their designation — set in Rotation settings,
+ * defaults Assistant Professor 8, Associate Professor 6, Professor 4 — or own-department paper in the slot) keep their place at the front, so they
  * are first in line for the next slot they can take. That keeps duty counts even and the order
  * cyclic. The starting order puts staff with the fewest duties in earlier PUBLISHED rosters first,
  * so the rotation carries on across exam cycles instead of restarting.
@@ -42,17 +42,23 @@ class DutyService
         'min_per_slot' => ['int', 'min:0', 'max:500'],
         'reserve_per_slot' => ['int', 'min:0', 'max:100'],
         'max_per_day' => ['int', 'min:1', 'max:10'],
+        'max_duties_asst' => ['int', 'min:0', 'max:100'],
+        'max_duties_assoc' => ['int', 'min:0', 'max:100'],
+        'max_duties_prof' => ['int', 'min:0', 'max:100'],
         'room_threshold' => ['int', 'min:1', 'max:1000'],
         'per_room_small' => ['int', 'min:1', 'max:10'],
         'per_room_large' => ['int', 'min:1', 'max:10'],
         'exclude_own_department' => ['bool'],
     ];
 
-    /** Most duties (invigilator + reserve) one person may get in an exam cycle, by designation. */
-    public const MAX_DUTIES_BY_DESIGNATION = [
-        'Assistant Professor' => 8,
-        'Associate Professor' => 6,
-        'Professor' => 4,
+    /**
+     * Roster column holding the most duties (invigilator + reserve) one person may get in an exam
+     * cycle, by designation. Edited in Rotation settings (defaults 8 / 6 / 4); 0 means no limit.
+     */
+    public const CAP_COLUMNS = [
+        'Assistant Professor' => 'max_duties_asst',
+        'Associate Professor' => 'max_duties_assoc',
+        'Professor' => 'max_duties_prof',
     ];
 
     public const ROOM_NAME_MAX = 60;
@@ -97,7 +103,7 @@ class DutyService
     private static function castRoster(array $r): array
     {
         foreach (['id', 'exam_cycle_id', 'students_per_invigilator', 'min_per_slot', 'reserve_per_slot', 'max_per_day',
-            'room_threshold', 'per_room_small', 'per_room_large', 'exclude_own_department'] as $k) {
+            'max_duties_asst', 'max_duties_assoc', 'max_duties_prof', 'room_threshold', 'per_room_small', 'per_room_large', 'exclude_own_department'] as $k) {
             $r[$k] = (int) $r[$k];
         }
         return $r;
@@ -168,11 +174,15 @@ class DutyService
         return null;
     }
 
-    /** Duty cap for the cycle by designation, or null for no cap. */
-    public static function maxDuties(?string $designation): ?int
+    /** Duty cap for the cycle by designation (from the roster's settings), or null for no cap. */
+    public static function maxDuties(?string $designation, array $roster): ?int
     {
         $canon = self::capDesignation($designation);
-        return $canon !== null ? self::MAX_DUTIES_BY_DESIGNATION[$canon] : null;
+        if ($canon === null) {
+            return null;
+        }
+        $cap = (int) ($roster[self::CAP_COLUMNS[$canon]] ?? 0);
+        return $cap > 0 ? $cap : null;
     }
 
     /** Teachers for one room / class of the seating allotment. */
@@ -396,7 +406,7 @@ class DutyService
                 'staff_id' => (int) $s['id'], 'employee_code' => $s['employee_code'], 'name' => $s['name'],
                 'designation' => $s['designation'], 'email' => $s['email'], 'phone' => $s['phone'],
                 'department_name' => $s['department_name'], 'is_active' => (int) $s['is_active'],
-                'max_duties' => self::maxDuties($s['designation']),
+                'max_duties' => self::maxDuties($s['designation'], $roster),
                 'invigilator' => 0, 'reserve' => 0, 'total' => 0, 'duties' => [],
             ];
         }
@@ -602,7 +612,7 @@ class DutyService
             $staff = [];
             foreach ($pdo->query('SELECT id, employee_code, department_id, designation FROM staff WHERE is_active = 1')->fetchAll() as $s) {
                 $staff[(int) $s['id']] = ['code' => $s['employee_code'], 'dept' => $s['department_id'] !== null ? (int) $s['department_id'] : null,
-                    'cap' => self::maxDuties($s['designation'])];
+                    'cap' => self::maxDuties($s['designation'], $roster)];
             }
             if (!$staff) {
                 throw new HttpException(422, 'NO_STAFF', 'Add staff in Admin > Duty Staff before generating duties');
@@ -801,7 +811,7 @@ class DutyService
         if (count($sameDay) >= $roster['max_per_day']) {
             $warnings[] = "{$staff['name']} already has " . count($sameDay) . " duty(ies) on " . ddmmyyyy($slot['exam_date']) . " (daily limit {$roster['max_per_day']})";
         }
-        $cap = self::maxDuties($staff['designation'] ?? null);
+        $cap = self::maxDuties($staff['designation'] ?? null, $roster);
         if ($cap !== null) {
             $stmt = $pdo->prepare('SELECT COUNT(*) FROM duty_assignments WHERE roster_id = :r AND staff_id = :s' . $ignore);
             $stmt->execute(['r' => $roster['id'], 's' => $staff['id']]);
@@ -950,7 +960,7 @@ class DutyService
             if (($sameDay[$sid] ?? 0) >= $roster['max_per_day']) {
                 $flags[] = 'Daily limit reached';
             }
-            $cap = self::maxDuties($s['designation']);
+            $cap = self::maxDuties($s['designation'], $roster);
             if ($cap !== null && ($total[$sid] ?? 0) >= $cap) {
                 $flags[] = "Cycle limit reached ({$cap})";
             }

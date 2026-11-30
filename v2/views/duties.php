@@ -57,6 +57,22 @@
           <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_day" name="max_per_day" />
           <div class="invalid-text" data-error-for="max_per_day"></div>
         </div>
+        <div class="col-12"><hr class="my-1" /><div class="small fw-semibold">Max duties per cycle by designation <span class="text-muted fw-normal">(0 = no limit; other designations have no limit)</span></div></div>
+        <div class="col-4">
+          <label class="form-label small" for="set_cap_asst">Assistant Professor</label>
+          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_asst" name="max_duties_asst" />
+          <div class="invalid-text" data-error-for="max_duties_asst"></div>
+        </div>
+        <div class="col-4">
+          <label class="form-label small" for="set_cap_assoc">Associate Professor</label>
+          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_assoc" name="max_duties_assoc" />
+          <div class="invalid-text" data-error-for="max_duties_assoc"></div>
+        </div>
+        <div class="col-4">
+          <label class="form-label small" for="set_cap_prof">Professor</label>
+          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_prof" name="max_duties_prof" />
+          <div class="invalid-text" data-error-for="max_duties_prof"></div>
+        </div>
         <div class="col-12">
           <div class="form-check">
             <input type="checkbox" class="form-check-input" id="set_own" name="exclude_own_department" />
