@@ -159,7 +159,7 @@ foreach ($slots as $s) {
       <td style="width:60%;"></td>
       <td class="sign-block" style="width:40%;">
         <?php if ($signatureDataUri): ?><img src="<?= e($signatureDataUri) ?>" /><?php endif; ?>
-        <?php if ($controllerName): ?><div style="font-weight:bold"><?= pdf_text($controllerName) ?></div><?php endif; ?>
+        <?php if ($controllerName): ?><div style="font-weight:bold"><?= nl2br(pdf_text($controllerName)) ?></div><?php endif; ?>
         <div style="font-weight:bold"><?= e($controllerTitle) ?></div>
       </td>
     </tr>

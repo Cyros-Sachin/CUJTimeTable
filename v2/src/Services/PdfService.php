@@ -95,6 +95,7 @@ class PdfService
                 $mpdf->AddPage();
             }
             $params['serial'] = $params['serial'] ?? ($extras['serial'] ?? null);
+            $params['tag'] = $params['tag'] ?? ($extras['tag'] ?? null);
             $params['note'] = $i === $last ? $note : null;
             $mpdf->WriteHTML(self::datesheetHtml($params, $settings));
         }
@@ -127,6 +128,7 @@ class PdfService
             'groups' => $params['groups'] ?? null,
             'serial' => $params['serial'] ?? null,
             'note' => $params['note'] ?? null,
+            'tag' => $params['tag'] ?? null,
         ]);
     }
 
@@ -198,6 +200,7 @@ class PdfService
             'issuedOn' => $params['issuedOn'] ?? date('Y-m-d'),
             'serial' => $params['serial'] ?? null,
             'note' => $params['note'] ?? null,
+            'tag' => $params['tag'] ?? null,
         ]);
 
         $mpdf = self::newMpdf('A4-L');

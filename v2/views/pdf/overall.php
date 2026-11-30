@@ -9,6 +9,7 @@
 $issuedOn = $issuedOn ?? date('Y-m-d');
 $serial = $serial ?? null;
 $note = $note ?? null;
+$tag = $tag ?? null;
 $title = 'DATE SHEET FOR ' . mb_strtoupper($cycleTitle) . ' - ' . $cycleMonthYear . ' (ALL DEPARTMENTS)';
 ?>
 <!doctype html>
@@ -54,6 +55,7 @@ $title = 'DATE SHEET FOR ' . mb_strtoupper($cycleTitle) . ' - ' . $cycleMonthYea
   </table>
   <?php endif; ?>
   <div class="title"><?= pdf_text($title) ?></div>
+  <?php if ($tag !== null && $tag !== ''): ?><div style="text-align:center; font-weight:bold; font-size:13px; margin:0 0 8px;">(<?= pdf_text($tag) ?>)</div><?php endif; ?>
 
   <table class="overall">
     <thead>

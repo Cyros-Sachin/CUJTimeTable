@@ -202,7 +202,7 @@ class ProgramSheetController
         }
 
         if (count($sheets) === 1) {
-            $pdfBinary = PdfService::renderDatesheetPdf($sheets[0] + ['serial' => $extras['serial'], 'note' => $extras['note']]);
+            $pdfBinary = PdfService::renderDatesheetPdf($sheets[0] + ['serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag']]);
         } else {
             $pdfBinary = PdfService::renderCombinedDatesheetPdf($sheets, $extras);
         }

@@ -576,7 +576,12 @@ class AdminController
     public function updateBranding(Request $request): void
     {
         $this->user();
-        $data = Validator::validate($request->all(), ['controller_name' => ['string', 'max:120'], 'controller_title' => ['string', 'max:120']]);
+        $data = Validator::validate($request->all(), ['controller_name' => ['string', 'max:400'], 'controller_title' => ['string', 'max:120']]);
+        if (isset($data['controller_name'])) {
+            // Multi-line: keep line breaks, tidy each line, drop blank lines.
+            $lines = array_filter(array_map('trim', preg_split('/\R/u', $data['controller_name'])), static fn ($l) => $l !== '');
+            $data['controller_name'] = implode("\n", $lines);
+        }
         $pdo = Db::conn();
         foreach ($data as $k => $v) {
             $stmt = $pdo->prepare('INSERT INTO settings (k, v) VALUES (:k, :v) ON DUPLICATE KEY UPDATE v = VALUES(v)');

@@ -94,18 +94,21 @@ if (!function_exists('pdf_extras')) {
      */
     function pdf_extras(array $user, array $query): array
     {
-        $out = ['serial' => null, 'note' => null];
+        $out = ['serial' => null, 'note' => null, 'tag' => null];
         if (($user['role'] ?? null) !== 'EXAM_CELL') {
             return $out;
         }
-        foreach (['serial' => 60, 'note' => 2000] as $key => $max) {
+        foreach (['serial' => 60, 'note' => 2000, 'tag' => 40] as $key => $max) {
             $raw = $query[$key] ?? null;
             if (!is_string($raw)) {
                 continue;
             }
             $value = trim(str_replace(["\r\n", "\r"], "\n", $raw));
-            if ($key === 'serial') {
+            if ($key === 'serial' || $key === 'tag') {
                 $value = trim((string) preg_replace('/\s+/u', ' ', $value));
+            }
+            if ($key === 'tag') {
+                $value = trim($value, '() '); // the PDF adds its own brackets: "(Revised)"
             }
             if ($value === '') {
                 continue;

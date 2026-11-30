@@ -104,7 +104,7 @@ class DateSheetController
             'issuedOn' => date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
             'departmentName' => $program['department_name'], 'programName' => $program['name'], 'semester' => $q['semester'],
             'examType' => $q['exam_type'], 'rows' => $rows,
-            'serial' => $extras['serial'], 'note' => $extras['note'],
+            'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
         ]);
 
         AuditService::log((int) $user['id'], 'PDF_EXPORT', 'datesheet', $q['program_id'] . '-' . $q['semester'] . '-' . $q['exam_type'], ['cycleId' => $q['cycle_id'], 'serial' => $extras['serial']], $request->ip);
@@ -235,7 +235,7 @@ class DateSheetController
             'title' => 'DATE SHEET FOR ' . mb_strtoupper(long_date($q['date'])),
             'departmentName' => $singleDept ? $groups[0]['departmentName'] : null, 'programName' => null, 'semester' => null,
             'examType' => $q['exam_type'], 'rows' => $rows, 'groups' => $groups,
-            'serial' => $extras['serial'], 'note' => $extras['note'],
+            'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
         ]);
 
         AuditService::log((int) $user['id'], 'PDF_EXPORT', 'datesheet_date', $q['date'] . '-' . $q['exam_type'], ['cycleId' => $q['cycle_id'], 'filters' => array_intersect_key($q, array_flip(['department_id', 'program_id', 'semester'])), 'serial' => $extras['serial']], $request->ip);

@@ -15,10 +15,12 @@
 /** @var array|null $groups          date-wise sheet: [{departmentName, semesters: [{programName, semester, rows[]}]}] */
 /** @var string|null $serial         admin-only serial number appended to the ref line */
 /** @var string|null $note           admin-only note printed at the end of the document */
+/** @var string|null $tag            admin-only word printed below the heading, e.g. "Revised" */
 
 $groups = $groups ?? null;
 $serial = $serial ?? null;
 $note = $note ?? null;
+$tag = $tag ?? null;
 $title = $title ?? ('DATE SHEET FOR ' . mb_strtoupper($cycleTitle) . ' - ' . $cycleMonthYear);
 $reappearSuffix = $examType === 'REAPPEAR' ? ' (REAPPEAR)' : '';
 $programLine = $programName
@@ -42,9 +44,10 @@ $showDeptHeadings = $groups && !$departmentName;
   .rule { border: none; border-top: 1.5px solid #000; margin: 4px 0; }
   table.refrow { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0; }
   table.refrow td { padding: 0; }
-  .title { text-align: center; font-weight: bold; text-decoration: underline; font-size: 15px; margin: 10px 0 4px; }
-  .dept-line { text-align: center; font-weight: bold; text-decoration: underline; text-transform: uppercase; font-size: 14px; margin: 2px 0; }
-  .program-line { text-align: center; font-weight: bold; text-decoration: underline; font-size: 13px; margin: 2px 0 12px; }
+  .title { text-align: center; font-weight: bold; text-decoration: underline; font-size: 13px; margin: 10px 0 4px; }
+  .dept-line { text-align: center; font-weight: bold; text-decoration: underline; text-transform: uppercase; font-size: 17px; margin: 4px 0 2px; }
+  .program-line { text-align: center; font-weight: bold; text-decoration: underline; font-size: 16px; margin: 2px 0 12px; }
+  .tag-line { text-align: center; font-weight: bold; font-size: 15px; margin: 0 0 10px; }
   table.datesheet { width: 100%; border-collapse: collapse; margin-top: 8px; }
   table.datesheet th, table.datesheet td { border: 1px solid #000; padding: 6px 8px; font-size: 13px; }
   table.datesheet th { text-align: center; font-weight: bold; }
@@ -90,6 +93,7 @@ $showDeptHeadings = $groups && !$departmentName;
   <div class="title"><?= pdf_text($title) ?></div>
   <?php if ($departmentName): ?><div class="dept-line"><?= pdf_text(mb_strtoupper($departmentName)) ?></div><?php endif; ?>
   <?php if ($programLine): ?><div class="program-line"><?= $programLine ?></div><?php endif; ?>
+  <?php if ($tag !== null && $tag !== ''): ?><div class="tag-line">(<?= pdf_text($tag) ?>)</div><?php endif; ?>
 
   <table class="datesheet">
     <thead>
@@ -146,7 +150,7 @@ $showDeptHeadings = $groups && !$departmentName;
       </td>
       <td class="sign-block" style="width:50%; padding-top:10mm;">
         <?php if ($signatureDataUri): ?><img src="<?= e($signatureDataUri) ?>" /><?php endif; ?>
-        <?php if ($controllerName): ?><div class="controller-name"><?= pdf_text($controllerName) ?></div><?php endif; ?>
+        <?php if ($controllerName): ?><div class="controller-name"><?= nl2br(pdf_text($controllerName)) ?></div><?php endif; ?>
         <div class="controller-title"><?= e($controllerTitle) ?></div>
       </td>
     </tr>

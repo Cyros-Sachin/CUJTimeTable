@@ -11,6 +11,7 @@ let userPromise = null;
 let modalEl = null;
 let serialInput = null;
 let noteInput = null;
+let tagInput = null;
 let pendingUrl = null;
 
 function currentUser() {
@@ -26,9 +27,9 @@ function currentUser() {
 function loadSaved() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '{}');
-    return { serial: String(saved.serial || ''), note: String(saved.note || '') };
+    return { serial: String(saved.serial || ''), note: String(saved.note || ''), tag: String(saved.tag || '') };
   } catch {
-    return { serial: '', note: '' };
+    return { serial: '', note: '', tag: '' };
   }
 }
 
@@ -40,8 +41,10 @@ function save(values) {
   }
 }
 
-function withOptions(url, serial, note) {
+function withOptions(url, serial, note, tag) {
   const target = new URL(url, location.origin);
+  if (tag) target.searchParams.set('tag', tag);
+  else target.searchParams.delete('tag');
   if (serial) target.searchParams.set('serial', serial);
   else target.searchParams.delete('serial');
   if (note) target.searchParams.set('note', note);
@@ -52,6 +55,7 @@ function withOptions(url, serial, note) {
 function ensureModal() {
   if (modalEl) return;
   serialInput = el('input', { type: 'text', class: 'form-control', id: 'pdfOptSerial', name: 'serial', maxlength: '60', autocomplete: 'off', placeholder: 'e.g. CUJ/EXAM/2026/123' });
+  tagInput = el('input', { type: 'text', class: 'form-control', id: 'pdfOptTag', name: 'tag', maxlength: '40', autocomplete: 'off', placeholder: 'e.g. Revised, Updated', list: 'pdfOptTagList' });
   noteInput = el('textarea', { class: 'form-control', id: 'pdfOptNote', name: 'note', rows: '4', maxlength: '2000', placeholder: 'e.g. Disclaimer: dates are subject to change' });
 
   const form = el('form', {}, [
@@ -60,11 +64,17 @@ function ensureModal() {
       el('button', { type: 'button', class: 'btn-close', 'data-bs-dismiss': 'modal', 'aria-label': 'Close' }),
     ]),
     el('div', { class: 'modal-body' }, [
-      el('p', { class: 'small text-muted' }, 'Both fields are optional. Leave them blank to download the PDF as is.'),
+      el('p', { class: 'small text-muted' }, 'All fields are optional. Leave them blank to download the PDF as is.'),
       el('div', { class: 'mb-3' }, [
         el('label', { class: 'form-label', for: 'pdfOptSerial' }, 'Serial Number'),
         serialInput,
         el('div', { class: 'form-text' }, 'Printed as the full reference number at the top-left. Leave blank to use CUJ/Exam/Datesheet/<year>/.'),
+      ]),
+      el('div', { class: 'mb-3' }, [
+        el('label', { class: 'form-label', for: 'pdfOptTag' }, 'Header word'),
+        tagInput,
+        el('datalist', { id: 'pdfOptTagList' }, ['Revised', 'Updated', 'Re-Revised', 'Tentative'].map((w) => el('option', { value: w }))),
+        el('div', { class: 'form-text' }, 'Printed in bold below the heading of date sheets, e.g. (Revised).'),
       ]),
       el('div', { class: 'mb-0' }, [
         el('label', { class: 'form-label', for: 'pdfOptNote' }, 'Note'),
@@ -88,8 +98,9 @@ function ensureModal() {
     if (!pendingUrl) return;
     const serial = serialInput.value.trim();
     const note = noteInput.value.trim();
-    save({ serial, note });
-    const target = withOptions(pendingUrl, serial, note);
+    const tag = tagInput.value.trim();
+    save({ serial, note, tag });
+    const target = withOptions(pendingUrl, serial, note, tag);
     pendingUrl = null;
     bootstrap.Modal.getOrCreateInstance(modalEl).hide();
     window.location.href = target;
@@ -124,6 +135,7 @@ export async function downloadPdfWithOptions(url) {
   const saved = loadSaved();
   serialInput.value = saved.serial;
   noteInput.value = saved.note;
+  tagInput.value = saved.tag;
   await hideOpenModals();
   pendingUrl = url;
   bootstrap.Modal.getOrCreateInstance(modalEl).show();

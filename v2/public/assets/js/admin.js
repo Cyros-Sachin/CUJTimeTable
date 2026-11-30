@@ -626,7 +626,15 @@ async function renderBranding() {
   root.innerHTML = '';
   const form = el('form', { class: 'card-surface p-4 mb-4', style: 'max-width:28rem' }, [
     el('h3', { class: 'h6 fw-semibold mb-3' }, 'Controller details'),
-    el('div', { class: 'mb-3' }, [el('label', { class: 'form-label' }, 'Controller name'), el('input', { class: 'form-control', name: 'controller_name', value: branding.controller_name || '' })]),
+    el('div', { class: 'mb-3' }, [
+      el('label', { class: 'form-label' }, 'Controller name'),
+      (() => {
+        const ta = el('textarea', { class: 'form-control', name: 'controller_name', rows: '3', maxlength: '400', placeholder: 'One or more lines, e.g.\nProf. A. B. Name\n(Officiating)' });
+        ta.value = branding.controller_name || '';
+        return ta;
+      })(),
+      el('div', { class: 'form-text' }, 'Press Enter for a new line. Each line prints under the signature as written.'),
+    ]),
     el('div', { class: 'mb-3' }, [el('label', { class: 'form-label' }, 'Controller title'), el('input', { class: 'form-control', name: 'controller_title', value: branding.controller_title || 'Controller of Examinations' })]),
     el('button', { type: 'submit', class: 'btn btn-primary' }, 'Save'),
   ]);

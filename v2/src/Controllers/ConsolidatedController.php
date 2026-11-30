@@ -22,7 +22,7 @@ class ConsolidatedController
         $f['page'] = (int) ($f['page'] ?? 1);
         $f['page_size'] = (int) ($f['page_size'] ?? 20);
         // PDF extras are not filters; read via pdf_extras() and kept out of audit filter logs.
-        unset($f['serial'], $f['note']);
+        unset($f['serial'], $f['note'], $f['tag']);
         return $f;
     }
 
@@ -108,7 +108,7 @@ class ConsolidatedController
         $extras = pdf_extras($user, $request->query);
         $pdfBinary = PdfService::renderOverallPdf([
             'cycleTitle' => $rows[0]['cycle_title'], 'cycleMonthYear' => $rows[0]['cycle_month_year'], 'rows' => $rows,
-            'issuedOn' => date('Y-m-d'), 'serial' => $extras['serial'], 'note' => $extras['note'],
+            'issuedOn' => date('Y-m-d'), 'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
         ]);
 
         AuditService::log((int) $user['id'], 'EXPORT_PDF_OVERALL', 'consolidated', null, $filters + ['serial' => $extras['serial']], $request->ip);
