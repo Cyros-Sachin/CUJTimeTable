@@ -41,6 +41,12 @@ class DutyController
         return in_array($request->input('force'), [true, 1, '1', 'true'], true);
     }
 
+    /** True for a re-appear session (manual duties only). */
+    private static function reappear(Request $request): bool
+    {
+        return in_array($request->input('reappear'), [true, 1, '1', 'true'], true);
+    }
+
     private static function audit(array $user, string $action, ?string $entityId, ?array $details, Request $request): void
     {
         AuditService::log((int) $user['id'], $action, 'duty_rosters', $entityId, $details, $request->ip);
@@ -116,7 +122,7 @@ class DutyController
     {
         Auth::requireRole('EXAM_CELL');
         $slot = self::slotParams($request);
-        Response::json(DutyService::candidates(self::cycleId($request), $slot['exam_date'], $slot['time_slot_id']));
+        Response::json(DutyService::candidates(self::cycleId($request), $slot['exam_date'], $slot['time_slot_id'], self::reappear($request)));
     }
 
     public function addAssignment(Request $request): void
@@ -133,8 +139,8 @@ class DutyController
         $role = $data['role'] ?? 'INVIGILATOR';
         $centre = isset($data['centre']) && trim((string) $data['centre']) !== '' ? trim((string) $data['centre']) : null;
         $id = DutyService::addAssignment($cycleId, $slot['exam_date'], $slot['time_slot_id'], $data['staff_id'], $role, $data['room_id'] ?? null,
-            self::force($request), (int) $user['id'], $centre);
-        AuditService::log((int) $user['id'], 'DUTY_ADD', 'duty_assignments', (string) $id, $slot + $data + ['cycle_id' => $cycleId], $request->ip);
+            self::force($request), (int) $user['id'], $centre, self::reappear($request));
+        AuditService::log((int) $user['id'], 'DUTY_ADD', 'duty_assignments', (string) $id, $slot + $data + ['cycle_id' => $cycleId, 'reappear' => self::reappear($request)], $request->ip);
         Response::json(['id' => $id], 201);
     }
 

@@ -160,6 +160,7 @@ class PdfService
             'slots' => $overview['slots'],
             'superintendent' => $overview['superintendent'] ?? null,
             'centreDeputies' => $overview['centre_deputies'] ?? [],
+            'reappear' => $overview['reappear'] ?? [],
             'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
             'serial' => $extras['serial'] ?? null,
             'note' => $extras['note'] ?? null,

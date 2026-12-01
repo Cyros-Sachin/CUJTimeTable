@@ -128,4 +128,6 @@
   </div>
 </div>
 
+<div class="card-surface p-3 mt-3" id="reappearWrap"></div>
+
 <div class="card-surface p-3 mt-3" id="loadWrap"></div>

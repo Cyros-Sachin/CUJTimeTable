@@ -129,6 +129,9 @@ class DutyService
             || in_array(self::capDesignation($designation), self::RESERVE_DESIGNATIONS, true);
     }
 
+    /** Where a re-appear duty is, on letters and exports. */
+    public const REAPPEAR_PLACE = 'Re-appear Examination';
+
     public const ROOM_NAME_MAX = 60;
     public const ROOM_STUDENTS_MAX = 1000;
 
@@ -199,9 +202,10 @@ class DutyService
 
     /**
      * @return array<string,array> exam slots of the cycle keyed by "date|slotId", in date/time order.
-     * Regular papers only: re-appear papers are held separately (PMMMNMTT) and get no invigilation duty here.
+     * REGULAR (default): the rotation's sessions. REAPPEAR: re-appear papers, held separately, whose
+     * invigilators are assigned by hand only (see reappearSessions()).
      */
-    public static function examSlots(int $cycleId, ?PDO $pdo = null): array
+    public static function examSlots(int $cycleId, ?PDO $pdo = null, string $examType = 'REGULAR'): array
     {
         $pdo ??= Db::conn();
         $stmt = $pdo->prepare(
@@ -209,11 +213,11 @@ class DutyService
                     COUNT(*) AS paper_count, SUM(e.student_count) AS total_students,
                     GROUP_CONCAT(DISTINCT e.department_id) AS department_ids
              FROM exam_entries e JOIN time_slots t ON t.id = e.time_slot_id
-             WHERE e.exam_cycle_id = :c AND e.exam_type = \'REGULAR\'
+             WHERE e.exam_cycle_id = :c AND e.exam_type = :t
              GROUP BY e.exam_date, e.time_slot_id, t.label, t.start_time, t.end_time
              ORDER BY e.exam_date, t.start_time'
         );
-        $stmt->execute(['c' => $cycleId]);
+        $stmt->execute(['c' => $cycleId, 't' => $examType === 'REAPPEAR' ? 'REAPPEAR' : 'REGULAR']);
         $out = [];
         foreach ($stmt->fetchAll() as $s) {
             $s['time_slot_id'] = (int) $s['time_slot_id'];
@@ -448,6 +452,49 @@ class DutyService
         return array_values(array_unique($codes));
     }
 
+    /**
+     * Re-appear sessions keyed by "date|slotId": the examSlots('REAPPEAR') fields plus weekday,
+     * papers [{course_code, course_name, program, semester, department_code, students}] and
+     * courses [{code, name}] (for the duty letters).
+     */
+    public static function reappearSessions(int $cycleId, ?PDO $pdo = null): array
+    {
+        $pdo ??= Db::conn();
+        $out = [];
+        foreach (self::examSlots($cycleId, $pdo, 'REAPPEAR') as $k => $s) {
+            $out[$k] = $s + ['weekday' => weekday_of($s['exam_date']), 'papers' => [], 'courses' => [], 'reappear' => true];
+        }
+        $stmt = $pdo->prepare(
+            "SELECT e.exam_date, e.time_slot_id, e.course_code, e.course_name, e.semester, e.student_count,
+                    p.name AS program, d.code AS department_code
+             FROM exam_entries e JOIN programs p ON p.id = e.program_id JOIN departments d ON d.id = e.department_id
+             WHERE e.exam_cycle_id = :c AND e.exam_type = 'REAPPEAR'
+             ORDER BY e.exam_date, e.time_slot_id, e.course_code, p.name, e.semester"
+        );
+        $stmt->execute(['c' => $cycleId]);
+        foreach ($stmt->fetchAll() as $e) {
+            $k = self::key($e['exam_date'], (int) $e['time_slot_id']);
+            if (!isset($out[$k])) {
+                continue;
+            }
+            $out[$k]['papers'][] = ['course_code' => $e['course_code'], 'course_name' => $e['course_name'], 'program' => $e['program'],
+                'semester' => (int) $e['semester'], 'department_code' => $e['department_code'], 'students' => (int) $e['student_count']];
+            $code = strtoupper($e['course_code']);
+            if (!in_array($code, array_column($out[$k]['courses'], 'code'), true)) {
+                $out[$k]['courses'][] = ['code' => $code, 'name' => $e['course_name']];
+            }
+        }
+        return $out;
+    }
+
+    /** True once migration 016 (duty_assignments.is_reappear) has run. */
+    private static function hasReappearColumn(PDO $pdo): bool
+    {
+        static $has = null;
+        return $has ??= (int) $pdo->query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+            AND table_name = 'duty_assignments' AND column_name = 'is_reappear'")->fetchColumn() > 0;
+    }
+
     /** @return array<string,array<string,string>> course code -> course name, per "date|slotId" of the cycle */
     private static function slotCourses(PDO $pdo, int $cycleId): array
     {
@@ -476,6 +523,7 @@ class DutyService
     {
         $stmt = $pdo->prepare(
             'SELECT a.id, a.exam_date, a.time_slot_id, a.room_id, a.centre, a.staff_id, a.role, a.is_manual,
+                    ' . (self::hasReappearColumn($pdo) ? 'a.is_reappear' : '0 AS is_reappear') . ',
                     r.room AS room_name,
                     s.employee_code, s.name, s.designation, s.email, s.phone, s.department_id, s.is_active,
                     d.name AS department_name, d.code AS department_code
@@ -488,7 +536,7 @@ class DutyService
         );
         $stmt->execute(['roster' => $rosterId]);
         return array_map(static function (array $a): array {
-            foreach (['id', 'time_slot_id', 'staff_id', 'is_manual', 'is_active'] as $k) {
+            foreach (['id', 'time_slot_id', 'staff_id', 'is_manual', 'is_reappear', 'is_active'] as $k) {
                 $a[$k] = (int) $a[$k];
             }
             $a['room_id'] = $a['room_id'] !== null ? (int) $a['room_id'] : null;
@@ -536,18 +584,31 @@ class DutyService
         $assignments = self::assignments($pdo, $roster['id']);
         $courses = self::slotCourses($pdo, $cycleId);
         $deputyMap = self::deputyMap($pdo, $roster['id']);
+        $reappear = self::reappearSessions($cycleId, $pdo);
         $centreSessions = []; // centre => [{exam_date, weekday, time_slot_label, start_time, rooms, students}]
         $roomById = [];
 
         $byKey = [];
         $orphans = [];
+        $reappearBy = [];
         foreach ($assignments as $a) {
             $k = self::key($a['exam_date'], $a['time_slot_id']);
-            if (isset($slots[$k])) {
+            if ($a['is_reappear']) {
+                if (isset($reappear[$k])) {
+                    $reappearBy[$k][] = $a;
+                } else {
+                    $orphans[] = $a;
+                }
+            } elseif (isset($slots[$k])) {
                 $byKey[$k][] = $a;
             } else {
                 $orphans[] = $a;
             }
+        }
+        // Re-appear sessions: papers and hand-assigned invigilators (no rotation, no seating).
+        $reappearOut = [];
+        foreach ($reappear as $k => $s) {
+            $reappearOut[] = $s + ['invigilators' => $reappearBy[$k] ?? []];
         }
 
         $outSlots = [];
@@ -666,7 +727,8 @@ class DutyService
         }
         foreach ($assignments as $a) {
             $k = self::key($a['exam_date'], $a['time_slot_id']);
-            if (!isset($slots[$k]) || !isset($load[$a['staff_id']])) {
+            $sess = $a['is_reappear'] ? ($reappear[$k] ?? null) : ($slots[$k] ?? null);
+            if ($sess === null || !isset($load[$a['staff_id']])) {
                 continue;
             }
             $l = &$load[$a['staff_id']];
@@ -674,10 +736,12 @@ class DutyService
             $l['total']++;
             $l['duties'][] = [
                 'assignment_id' => $a['id'], 'exam_date' => $a['exam_date'], 'weekday' => weekday_of($a['exam_date']),
-                'time_slot_id' => $a['time_slot_id'], 'time_slot_label' => $slots[$k]['time_slot_label'],
-                'start_time' => $slots[$k]['start_time'], 'role' => $a['role'], 'room' => $a['room_name'],
+                'time_slot_id' => $a['time_slot_id'], 'time_slot_label' => $sess['time_slot_label'],
+                'start_time' => $sess['start_time'], 'role' => $a['role'],
+                'room' => $a['is_reappear'] ? self::REAPPEAR_PLACE : $a['room_name'],
                 'centre' => $a['role'] === 'INVIGILATOR' ? null : $a['centre'],
-                'courses' => $a['room_id'] !== null ? ($roomById[$a['room_id']]['courses'] ?? []) : [],
+                'courses' => $a['is_reappear'] ? $sess['courses'] : ($a['room_id'] !== null ? ($roomById[$a['room_id']]['courses'] ?? []) : []),
+                'reappear' => (bool) $a['is_reappear'],
             ];
             unset($l);
         }
@@ -700,6 +764,7 @@ class DutyService
             'roster' => $roster,
             'slots' => $outSlots,
             'orphans' => $orphans,
+            'reappear' => $reappearOut,
             'staff_load' => $load,
             'centre_deputies' => $centreList,
             'superintendent' => $supdt,
@@ -765,12 +830,13 @@ class DutyService
         });
     }
 
-    private static function slotOrFail(int $cycleId, string $date, int $slotId, PDO $pdo): array
+    private static function slotOrFail(int $cycleId, string $date, int $slotId, PDO $pdo, bool $reappear = false): array
     {
-        $slots = self::examSlots($cycleId, $pdo);
+        $slots = self::examSlots($cycleId, $pdo, $reappear ? 'REAPPEAR' : 'REGULAR');
         $slot = $slots[self::key($date, $slotId)] ?? null;
         if (!$slot) {
-            throw new HttpException(422, 'NO_EXAMS_IN_SLOT', 'No exams are scheduled in this date and time slot');
+            throw new HttpException(422, 'NO_EXAMS_IN_SLOT', $reappear ? 'No re-appear papers are scheduled in this date and time slot'
+                : 'No exams are scheduled in this date and time slot');
         }
         return $slot;
     }
@@ -921,7 +987,9 @@ class DutyService
             $roomsByKey = self::rooms($pdo, $roster['id']);
 
             // Auto assignments are rebuilt; manual ones are kept unless their slot no longer has exams.
-            $pdo->prepare('DELETE FROM duty_assignments WHERE roster_id = :r AND is_manual = 0')->execute(['r' => $roster['id']]);
+            $pdo->prepare('DELETE FROM duty_assignments WHERE roster_id = :r AND is_manual = 0'
+                . (self::hasReappearColumn($pdo) ? ' AND is_reappear = 0' : ''))->execute(['r' => $roster['id']]);
+            $reappearBusy = []; // slot key => staff ids on a re-appear duty then (kept, never regenerated)
             $manual = [];
             $dayCount = [];
             $totalCount = [];
@@ -929,6 +997,13 @@ class DutyService
             $reserveLimit = $roster['max_reserve_per_person'];
             foreach (self::assignments($pdo, $roster['id']) as $a) {
                 $k = self::key($a['exam_date'], $a['time_slot_id']);
+                if ($a['is_reappear']) {
+                    // Hand-assigned re-appear duty: untouched, but it counts towards the person's limits.
+                    $reappearBusy[$k][$a['staff_id']] = true;
+                    $dayCount[$a['staff_id']][$a['exam_date']] = ($dayCount[$a['staff_id']][$a['exam_date']] ?? 0) + 1;
+                    $totalCount[$a['staff_id']] = ($totalCount[$a['staff_id']] ?? 0) + 1;
+                    continue;
+                }
                 if (!isset($slots[$k])) {
                     $pdo->prepare('DELETE FROM duty_assignments WHERE id = :id')->execute(['id' => $a['id']]);
                     continue;
@@ -963,7 +1038,7 @@ class DutyService
                 $date = $slot['exam_date'];
                 $slotId = $slot['time_slot_id'];
                 $slotDepts = array_flip($slot['department_ids']);
-                $taken = [];
+                $taken = $reappearBusy[$k] ?? [];
                 $manualIds = [];
                 foreach ($manual[$k] ?? [] as $a) {
                     $taken[$a['staff_id']] = true;
@@ -1228,13 +1303,21 @@ class DutyService
      * $roomId: post the invigilator to this room of the slot's seating (null for reserves / no seating).
      * $centre: the centre a reserve serves; required when the slot has seating.
      */
-    public static function addAssignment(int $cycleId, string $date, int $slotId, int $staffId, string $role, ?int $roomId, bool $force, int $userId, ?string $centre = null): int
+    public static function addAssignment(int $cycleId, string $date, int $slotId, int $staffId, string $role, ?int $roomId, bool $force, int $userId, ?string $centre = null, bool $reappear = false): int
     {
-        return Db::transaction(function (PDO $pdo) use ($cycleId, $date, $slotId, $staffId, $role, $roomId, $force, $userId, $centre) {
+        return Db::transaction(function (PDO $pdo) use ($cycleId, $date, $slotId, $staffId, $role, $roomId, $force, $userId, $centre, $reappear) {
             $roster = self::roster($cycleId, $pdo, true);
             self::assertEditable($roster);
-            $slot = self::slotOrFail($cycleId, $date, $slotId, $pdo);
-            if ($role === 'INVIGILATOR') {
+            $slot = self::slotOrFail($cycleId, $date, $slotId, $pdo, $reappear);
+            if ($reappear) {
+                // Re-appear sessions: invigilators only, no rooms or centres.
+                if (!self::hasReappearColumn($pdo)) {
+                    throw new HttpException(409, 'MIGRATION_PENDING', 'Restart the app so the database update for re-appear duties runs');
+                }
+                $role = 'INVIGILATOR';
+                $roomId = null;
+                $centre = null;
+            } elseif ($role === 'INVIGILATOR') {
                 $centre = null;
             } else {
                 $roomId = null;
@@ -1254,10 +1337,18 @@ class DutyService
             }
             $staff = self::staffOrFail($pdo, $staffId);
             self::confirmWarnings(self::check($pdo, $roster, $staff, $slot, [], $role), $force);
-            $pdo->prepare(
-                'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, centre, staff_id, role, is_manual, created_by)
-                 VALUES (:r, :d, :s, :room, :centre, :staff, :role, 1, :u)'
-            )->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $roomId, 'centre' => $centre, 'staff' => $staffId, 'role' => $role, 'u' => $userId]);
+            $params = ['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $roomId, 'centre' => $centre, 'staff' => $staffId, 'role' => $role, 'u' => $userId];
+            if ($reappear) {
+                $pdo->prepare(
+                    'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, centre, staff_id, role, is_manual, is_reappear, created_by)
+                     VALUES (:r, :d, :s, :room, :centre, :staff, :role, 1, 1, :u)'
+                )->execute($params);
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, centre, staff_id, role, is_manual, created_by)
+                     VALUES (:r, :d, :s, :room, :centre, :staff, :role, 1, :u)'
+                )->execute($params);
+            }
             return (int) $pdo->lastInsertId();
         });
     }
@@ -1269,7 +1360,7 @@ class DutyService
             $a = self::assignmentOrFail($pdo, $id);
             $roster = self::rosterById($pdo, $a['roster_id'], true);
             self::assertEditable($roster);
-            $slot = self::slotOrFail($roster['exam_cycle_id'], $a['exam_date'], $a['time_slot_id'], $pdo);
+            $slot = self::slotOrFail($roster['exam_cycle_id'], $a['exam_date'], $a['time_slot_id'], $pdo, !empty($a['is_reappear']));
             $staff = self::staffOrFail($pdo, $staffId);
             if ((int) $staff['id'] === $a['staff_id']) {
                 throw new HttpException(422, 'VALIDATION', 'Pick a different staff member');
@@ -1294,8 +1385,8 @@ class DutyService
             }
             $roster = self::rosterById($pdo, $a['roster_id'], true);
             self::assertEditable($roster);
-            $slotA = self::slotOrFail($roster['exam_cycle_id'], $a['exam_date'], $a['time_slot_id'], $pdo);
-            $slotB = self::slotOrFail($roster['exam_cycle_id'], $b['exam_date'], $b['time_slot_id'], $pdo);
+            $slotA = self::slotOrFail($roster['exam_cycle_id'], $a['exam_date'], $a['time_slot_id'], $pdo, !empty($a['is_reappear']));
+            $slotB = self::slotOrFail($roster['exam_cycle_id'], $b['exam_date'], $b['time_slot_id'], $pdo, !empty($b['is_reappear']));
             $staffA = self::staffOrFail($pdo, $a['staff_id']);
             $staffB = self::staffOrFail($pdo, $b['staff_id']);
             $warnings = array_merge(
@@ -1321,11 +1412,11 @@ class DutyService
     }
 
     /** Every active staff member with their eligibility for one slot, eligible + least loaded first. */
-    public static function candidates(int $cycleId, string $date, int $slotId): array
+    public static function candidates(int $cycleId, string $date, int $slotId, bool $reappear = false): array
     {
         $pdo = Db::conn();
         $roster = self::roster($cycleId, $pdo);
-        $slot = self::slotOrFail($cycleId, $date, $slotId, $pdo);
+        $slot = self::slotOrFail($cycleId, $date, $slotId, $pdo, $reappear);
         $unavailable = self::unavailabilityMap($pdo, $date, $date);
 
         $stmt = $pdo->prepare('SELECT staff_id, exam_date, time_slot_id, role FROM duty_assignments WHERE roster_id = :r');

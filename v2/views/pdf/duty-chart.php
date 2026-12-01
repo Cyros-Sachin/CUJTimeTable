@@ -7,6 +7,7 @@
 /** @var array $slots       DutyService::overview()['slots'] */
 /** @var array|null $superintendent  DutyService::overview()['superintendent'] */
 /** @var array $centreDeputies       DutyService::overview()['centre_deputies'] */
+/** @var array $reappear             DutyService::overview()['reappear'] (hand-assigned re-appear sessions) */
 /** @var string $issuedOn */
 /** @var string|null $serial */
 /** @var string|null $note */
@@ -16,6 +17,8 @@
 $serial = $serial ?? null;
 $note = $note ?? null;
 $superintendent = $superintendent ?? null;
+$reappear = $reappear ?? [];
+$totReappear = array_sum(array_map(fn ($r) => count($r['invigilators']), $reappear));
 $centreDeputies = array_values(array_filter($centreDeputies ?? [], fn ($c) => $c['in_use'] || $c['deputy'] !== null));
 $invCols = 2;
 foreach ($slots as $s) {
@@ -85,6 +88,8 @@ foreach ($slots as $s) {
   table.roles td { border: 0.5px solid #8a94a6; padding: 3px 5px; font-size: 8.2pt; vertical-align: top; }
   table.roles td.rh { background: #1e3a8a; color: #fff; font-weight: bold; }
   tr.alt td { background: #fafbfd; }
+  .section { font-weight: bold; font-size: 9.6pt; color: #1e3a8a; margin: 10px 0 3px; }
+  td.papers { font-size: 7.6pt; }
   td.c { text-align: center; }
   td.rm { font-weight: bold; }
   td.crs { font-size: 7.6pt; color: #333; }
@@ -119,7 +124,7 @@ foreach ($slots as $s) {
     </tr>
   </table>
   <div class="summary">
-    <?= count($slots) ?> sessions &middot; <?= $totRooms ?> rooms &middot; <?= $totInv ?> invigilator duties<?php if ($totRes): ?> &middot; <?= $totRes ?> reserve duties<?php endif; ?>
+    <?= count($slots) ?> sessions &middot; <?= $totRooms ?> rooms &middot; <?= $totInv ?> invigilator duties<?php if ($totRes): ?> &middot; <?= $totRes ?> reserve duties<?php endif; ?><?php if ($reappear): ?> &middot; <?= count($reappear) ?> re-appear sessions (<?= $totReappear ?> duties)<?php endif; ?>
     <?php if ($totShort): ?> &middot; <span class="short"><?= $totShort ?> unfilled</span><?php endif; ?>
   </div>
 
@@ -203,6 +208,33 @@ foreach ($slots as $s) {
     <?php endforeach; ?>
     </tbody>
   </table>
+
+  <?php if ($reappear): ?>
+  <div class="section">Re-appear Examinations (duties assigned by the Examination Branch)</div>
+  <table class="chart">
+    <thead>
+      <tr>
+        <th style="width:4%">S.No.</th>
+        <th style="width:15%">Date &amp; Session</th>
+        <th style="width:45%">Papers (Course &middot; Programme &middot; Semester &middot; Students)</th>
+        <th style="width:6%">Students</th>
+        <th style="width:30%">Invigilators</th>
+      </tr>
+    </thead>
+    <tbody>
+    <?php foreach ($reappear as $i => $rs): ?>
+      <tr<?= $i % 2 === 1 ? ' class="alt"' : '' ?>>
+        <td class="c"><?= $i + 1 ?></td>
+        <td><b><?= e(ddmmyyyy($rs['exam_date'])) ?></b> (<?= e($rs['weekday']) ?>)<br /><?= e($rs['time_slot_label']) ?></td>
+        <td class="papers"><?= implode('<br />', array_map(static fn ($p) => '<b>' . e($p['course_code']) . '</b> ' . pdf_text($p['course_name'])
+            . ' <span class="code">&middot; ' . pdf_text($p['program']) . ' &middot; Sem ' . (int) $p['semester'] . ' &middot; ' . (int) $p['students'] . '</span>', $rs['papers'])) ?></td>
+        <td class="c"><?= (int) $rs['total_students'] ?></td>
+        <td><?= $rs['invigilators'] ? implode('<br />', array_map($person, $rs['invigilators'])) : '<span class="short">Not assigned</span>' ?></td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
 
   <table class="footer serif">
     <tr>

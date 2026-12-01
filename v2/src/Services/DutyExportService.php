@@ -17,9 +17,10 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
  * and printed directly:
  *   1. Summary         one row per session (needed / assigned / short)
  *   2. Room-wise Chart one row per room (Invigilator 1, 2, ...) plus a Reserves row per centre
- *   3. Duty Roster     one row per duty, with contact details
- *   4. Staff Summary   one row per staff member, by designation then name
- *   5. Superintendents Superintendent and the Deputy Superintendent of each centre
+ *   3. Re-appear       one row per re-appear paper, with the session's hand-assigned invigilators
+ *   4. Duty Roster     one row per duty (regular and re-appear), with contact details
+ *   5. Staff Summary   one row per staff member, by designation then name
+ *   6. Superintendents Superintendent and the Deputy Superintendent of each centre
  */
 class DutyExportService
 {
@@ -103,7 +104,11 @@ class DutyExportService
 
         self::summarySheet($wb->getActiveSheet(), $slots);
         self::chartSheet($wb->createSheet(), $slots);
-        self::rosterSheet($wb->createSheet(), $slots);
+        $reappear = $overview['reappear'] ?? [];
+        if ($reappear) {
+            self::reappearSheet($wb->createSheet(), $reappear);
+        }
+        self::rosterSheet($wb->createSheet(), $slots, $reappear);
         self::staffSheet($wb->createSheet(), $overview['staff_load']);
         self::superintendentSheet($wb->createSheet(), $overview);
 
@@ -218,31 +223,89 @@ class DutyExportService
         self::finish($sheet);
     }
 
-    // 3. One row per duty: date, session, centre, invigilators before reserves, room, name.
-    private static function rosterSheet(Worksheet $sheet, array $slots): void
+    // 3. Re-appear papers, one row each, sorted by date and session; invigilators on the session's first row.
+    private static function reappearSheet(Worksheet $sheet, array $reappear): void
+    {
+        $sheet->setTitle('Re-appear');
+        $cols = 2;
+        foreach ($reappear as $rs) {
+            $cols = max($cols, count($rs['invigilators']));
+        }
+        $headers = ['Date', 'Day', 'Session', 'Course Code', 'Course Name', 'Programme', 'Sem', 'Dept', 'Students', 'Session Students'];
+        $widths = [12, 11, 10, 14, 34, 34, 6, 8, 9, 10];
+        for ($i = 1; $i <= $cols; $i++) {
+            $headers[] = 'Invigilator ' . $i;
+            $widths[] = 26;
+        }
+        self::header($sheet, $headers, $widths);
+        $lastCol = $sheet->getHighestColumn();
+        $r = 2;
+        foreach ($reappear as $si => $rs) {
+            $first = $r;
+            foreach ($rs['papers'] as $pi => $p) {
+                $people = $pi === 0 ? array_map([self::class, 'person'], $rs['invigilators']) : [];
+                $missing = $pi === 0 && !$people;
+                if ($missing) {
+                    $people = ['NOT ASSIGNED'];
+                }
+                $sheet->fromArray(array_merge([ddmmyyyy($rs['exam_date']), $rs['weekday'], self::session($rs), '', $p['course_name'], $p['program'],
+                    $p['semester'], $p['department_code'], $p['students'], $pi === 0 ? $rs['total_students'] : ''], array_pad($people, $cols, '')), null, "A{$r}", true);
+                self::text($sheet, "D{$r}", $p['course_code']);
+                if ($missing) {
+                    $sheet->getStyle("K{$r}")->getFont()->setBold(true)->getColor()->setARGB(self::SHORT_COLOR);
+                }
+                $r++;
+            }
+            if ($si % 2 === 1 && $r > $first) {
+                self::fill($sheet, "A{$first}:{$lastCol}" . ($r - 1), self::BAND);
+            }
+        }
+        $sheet->getStyle('G2:J' . max(2, $r - 1))->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        self::finish($sheet);
+    }
+
+    // 4. One row per duty: date, session, regular before re-appear, centre, invigilators before reserves, room, name.
+    private static function rosterSheet(Worksheet $sheet, array $slots, array $reappear = []): void
     {
         $sheet->setTitle('Duty Roster');
         self::header($sheet, ['S.No', 'Date', 'Day', 'Session', 'Centre', 'Room', 'Duty', 'Employee Code', 'Name', 'Designation', 'Department', 'Phone', 'Email'],
             [6, 12, 11, 10, 12, 24, 11, 14, 26, 20, 40, 13, 30]);
         $list = [];
-        foreach ($slots as $si => $s) {
+        foreach ($slots as $s) {
             $roomCentre = array_column($s['rooms'], 'centre', 'id');
             foreach (array_merge($s['invigilators'], $s['reserves']) as $a) {
                 $reserve = $a['role'] === 'RESERVE';
                 $centre = $reserve ? (string) ($a['centre'] ?? '') : (string) ($a['room_id'] !== null ? ($roomCentre[$a['room_id']] ?? '') : '');
-                $list[] = ['si' => $si, 's' => $s, 'a' => $a, 'centre' => $centre, 'reserve' => $reserve,
-                    'room' => $reserve ? 'Reserve' : (string) ($a['room_name'] ?? '')];
+                $list[] = ['when' => $s['exam_date'] . ' ' . $s['start_time'], 'kind' => 0, 's' => $s, 'a' => $a, 'centre' => $centre, 'reserve' => $reserve,
+                    'room' => $reserve ? 'Reserve' : (string) ($a['room_name'] ?? ''), 'duty' => $reserve ? 'Reserve' : 'Invigilator'];
             }
         }
-        usort($list, fn ($x, $y) => [$x['si'], $x['centre'], $x['reserve']] <=> [$y['si'], $y['centre'], $y['reserve']]
+        foreach ($reappear as $s) {
+            foreach ($s['invigilators'] as $a) {
+                $list[] = ['when' => $s['exam_date'] . ' ' . $s['start_time'], 'kind' => 1, 's' => $s, 'a' => $a, 'centre' => 'Re-appear', 'reserve' => false,
+                    'room' => DutyService::REAPPEAR_PLACE, 'duty' => 'Invigilator (Re-appear)'];
+            }
+        }
+        usort($list, fn ($x, $y) => [$x['when'], $x['kind'], $x['centre'], $x['reserve']] <=> [$y['when'], $y['kind'], $y['centre'], $y['reserve']]
             ?: strnatcasecmp($x['room'], $y['room']) ?: strcasecmp($x['a']['name'], $y['a']['name']));
+        // Shade every other session.
+        $band = -1;
+        $prev = null;
+        foreach ($list as &$d) {
+            if ($d['when'] !== $prev) {
+                $band++;
+                $prev = $d['when'];
+            }
+            $d['si'] = $band;
+        }
+        unset($d);
 
         $r = 2;
         foreach ($list as $i => $d) {
             $s = $d['s'];
             $a = $d['a'];
             $sheet->fromArray([$i + 1, ddmmyyyy($s['exam_date']), $s['weekday'], self::session($s), $d['centre'], $d['room'],
-                $d['reserve'] ? 'Reserve' : 'Invigilator', '', $a['name'], $a['designation'] ?? '', $a['department_name'] ?? '', '', $a['email'] ?? ''],
+                $d['duty'], '', $a['name'], $a['designation'] ?? '', $a['department_name'] ?? '', '', $a['email'] ?? ''],
                 null, "A{$r}", true);
             self::text($sheet, "F{$r}", $d['room']);
             self::text($sheet, "H{$r}", $a['employee_code']);
@@ -258,7 +321,7 @@ class DutyExportService
         self::finish($sheet);
     }
 
-    // 4. One row per staff member: Professors, Associate, Assistant, others; then by name.
+    // 5. One row per staff member: Professors, Associate, Assistant, others; then by name.
     private static function staffSheet(Worksheet $sheet, array $load): void
     {
         $sheet->setTitle('Staff Summary');
@@ -283,7 +346,7 @@ class DutyExportService
         self::finish($sheet);
     }
 
-    // 5. Superintendent and Deputy Superintendents (whole examination).
+    // 6. Superintendent and Deputy Superintendents (whole examination).
     private static function superintendentSheet(Worksheet $sheet, array $overview): void
     {
         $sheet->setTitle('Superintendents');

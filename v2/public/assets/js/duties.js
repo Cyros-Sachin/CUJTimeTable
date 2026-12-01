@@ -116,7 +116,7 @@ function pick({ title, items, emptyText = 'Nothing to choose from.' }) {
 }
 
 async function pickStaffForSlot(slot, title, role = 'INVIGILATOR') {
-  const res = await apiGet(`/duties/candidates${buildQuery({ cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id })}`);
+  const res = await apiGet(`/duties/candidates${buildQuery({ cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id, reappear: slot.reappear ? 1 : '' })}`);
   const items = res.data.map((c) => ({
     value: c.staff_id,
     label: `${c.name} (${c.employee_code})`,
@@ -136,12 +136,13 @@ async function pickStaffForSlot(slot, title, role = 'INVIGILATOR') {
 // ---- Actions ----------------------------------------------------------------------------
 
 async function addToSlot(slot, role, room = null, centre = null) {
-  const where = room ? ` · ${room.room}` : (centre ? ` · ${centre}` : '');
+  const where = slot.reappear ? ' · Re-appear' : (room ? ` · ${room.room}` : (centre ? ` · ${centre}` : ''));
   const staffId = await pickStaffForSlot(slot, `Add ${roleLabel(role).toLowerCase()} · ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}${where}`, role);
   if (!staffId) return;
   await withConflictConfirm(
     (force) => apiSend('POST', '/duties/assignments', {
       cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id, staff_id: staffId, role, room_id: room ? room.id : null, centre, force,
+      reappear: slot.reappear ? 1 : 0,
     }),
     'Duty added',
   );
@@ -312,12 +313,12 @@ async function replaceDuty(slot, a) {
 
 async function swapDuty(slot, a) {
   const items = [];
-  overview.slots.forEach((s) => {
+  [...overview.slots, ...(overview.reappear || [])].forEach((s) => {
     if (s.exam_date === slot.exam_date && s.time_slot_id === slot.time_slot_id) return;
-    [...s.invigilators, ...s.reserves].forEach((b) => items.push({
+    [...s.invigilators, ...(s.reserves || [])].forEach((b) => items.push({
       value: b.id,
       label: `${b.name} (${b.employee_code})`,
-      sub: `${ddmmyyyy(s.exam_date)} (${s.weekday}) · ${s.time_slot_label} · ${roleLabel(b.role)}`,
+      sub: `${ddmmyyyy(s.exam_date)} (${s.weekday}) · ${s.time_slot_label} · ${s.reappear ? 'Re-appear' : roleLabel(b.role)}`,
       search: `${b.name} ${b.employee_code} ${b.department_name || ''} ${ddmmyyyy(s.exam_date)}`.toLowerCase(),
       badges: b.department_code ? [{ text: b.department_code, cls: 'chip-neutral' }] : [],
     }));
@@ -636,6 +637,45 @@ function requiredCell(slot) {
       ? el('button', { type: 'button', class: 'btn btn-link btn-sm p-0 small', onclick: () => setOverride(slot, null) }, `reset (${slot.computed_required})`)
       : '',
   ]);
+}
+
+// ---- Re-appear examinations (duties assigned by hand; the rotation never touches them) ----
+
+function renderReappear() {
+  const wrap = $('reappearWrap');
+  wrap.innerHTML = '';
+  const list = overview.reappear || [];
+  const assigned = list.reduce((n, s) => n + s.invigilators.length, 0);
+  const empty = list.filter((s) => !s.invigilators.length).length;
+  wrap.append(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
+    el('h3', { class: 'h6 fw-semibold mb-0' }, ['Re-appear examinations ', el('span', { class: 'chip chip-reappear ms-1' }, 'Manual duties')]),
+    el('span', { class: 'small text-muted' }, list.length
+      ? `${list.length} session(s) · ${list.reduce((n, s) => n + s.total_students, 0)} students · ${assigned} duty(ies) assigned${empty ? ` · ${empty} session(s) without an invigilator` : ''}. Generate rotation does not change these.`
+      : ''),
+  ]));
+  if (!list.length) {
+    wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, 'No re-appear papers in this exam cycle.'));
+    return;
+  }
+  const rows = list.map((s) => el('tr', {}, [
+    el('td', { class: 'text-nowrap' }, [ddmmyyyy(s.exam_date), el('br'), el('span', { class: 'small text-muted' }, s.weekday)]),
+    el('td', { class: 'text-nowrap small' }, s.time_slot_label),
+    el('td', { class: 'small' }, s.papers.map((p) => el('div', { class: 'py-1 border-bottom' }, [
+      el('span', { class: 'fw-semibold' }, p.course_code), ` ${p.course_name}`, el('br'),
+      el('span', { class: 'text-muted' }, `${p.program} · Sem ${p.semester} · ${p.students} student${p.students === 1 ? '' : 's'}`),
+    ]))),
+    el('td', { class: 'text-center fw-semibold' }, String(s.total_students)),
+    el('td', {}, el('div', { class: 'd-flex flex-wrap align-items-center gap-1' }, [
+      ...s.invigilators.map((a) => dutyChip(s, a)),
+      s.invigilators.length ? '' : el('span', { class: 'small text-danger fw-semibold me-1' }, 'Not assigned'),
+      addButton(s, 'INVIGILATOR'),
+    ])),
+  ]));
+  wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-top mb-0' }, [
+    el('thead', {}, el('tr', {}, [['Date'], ['Time'], ['Papers (course · programme · semester · students)', 'min-width: 26rem'], ['Students'], ['Invigilators', 'min-width: 18rem']]
+      .map(([h, style]) => el('th', { style }, h)))),
+    el('tbody', {}, rows),
+  ])));
 }
 
 function renderSlots() {
@@ -1016,6 +1056,7 @@ async function load() {
   renderStats();
   renderRoles();
   renderSlots();
+  renderReappear();
   renderLoad();
 }
 
