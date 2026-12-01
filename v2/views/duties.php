@@ -53,7 +53,7 @@
           <div class="invalid-text" data-error-for="reserve_per_slot"></div>
         </div>
         <div class="col-6">
-          <label class="form-label small" for="set_deputy">Deputy Superintendents per centre per session</label>
+          <label class="form-label small" for="set_deputy">Deputy Superintendents per centre per session <span class="text-muted">(added by hand)</span></label>
           <input type="number" min="0" max="10" class="form-control form-control-sm" id="set_deputy" name="deputy_per_centre" />
           <div class="invalid-text" data-error-for="deputy_per_centre"></div>
         </div>

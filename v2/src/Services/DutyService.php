@@ -21,9 +21,10 @@ use PDO;
  *    the Exam Cell stored an override. These duties have no room until seating is added.
  * Centres: each room belongs to an examination centre (building) - the seating's Centre column, or
  * else the first word of the room name ("DDE Room No. 02" -> DDE). Every centre in use in a session
- * gets deputy_per_centre Deputy Superintendents (default 1) and reserve_per_slot reserves (default 2;
- * the column keeps its old name but now counts per centre). A session without seating counts as one
- * centre. Deputies and reserves are never tied to a room.
+ * needs deputy_per_centre Deputy Superintendents (default 1, added by hand - generation never assigns
+ * them) and gets reserve_per_slot reserves (default 2, filled by the rotation; the column keeps its old
+ * name but now counts per centre). A session without seating counts as one centre. Deputies and
+ * reserves are never tied to a room.
  *
  * Rotation (generate()): a least-recently-assigned cyclic queue. Slots are processed in date/time
  * order (rooms in seating order within a slot); each takes the first eligible staff from the front
@@ -864,8 +865,9 @@ class DutyService
                     $need = ($overrides[$k] ?? self::required($roster, $slot['total_students'])) - count($manualInv);
                     $buckets[] = ['role' => 'INVIGILATOR', 'room' => null, 'need' => max(0, $need)];
                 }
-                // Per centre: Deputy Superintendents (filled before the rooms) and reserves (after).
-                // Hand-added ones without a known centre are given to centres that still need someone.
+                // Per centre: reserves are filled after the rooms. Deputy Superintendents are never
+                // auto-assigned (the Exam Cell adds them by hand); hand-added deputies / reserves without
+                // a known centre are only given to centres that still need one.
                 $centreNames = self::slotCentres($slotRooms);
                 $centreBuckets = ['DEPUTY' => [], 'RESERVE' => []];
                 foreach (['DEPUTY' => $roster['deputy_per_centre'], 'RESERVE' => $roster['reserve_per_slot']] as $role => $per) {
@@ -894,7 +896,7 @@ class DutyService
                         $centreBuckets[$role][] = ['role' => $role, 'room' => null, 'centre' => $c, 'need' => max(0, $need)];
                     }
                 }
-                $buckets = array_merge($centreBuckets['DEPUTY'], $buckets, $centreBuckets['RESERVE']);
+                $buckets = array_merge($buckets, $centreBuckets['RESERVE']);
 
                 // Free for this slot, leaving the designation limit aside.
                 $freeHere = static function (int $id) use (&$dayCount, $date, $slotId, $roster, $unavailable, $staff, $slotDepts): bool {
