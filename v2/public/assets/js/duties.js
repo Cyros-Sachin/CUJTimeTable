@@ -420,7 +420,7 @@ function renderHeader() {
 
   const hasDuties = overview.totals.assigned > 0;
   const q = buildQuery({ cycle_id: cycleId });
-  [['exportExcel', `/api/duties/excel${q}`], ['chartPdf', `/api/duties/chart-pdf${q}`], ['attendancePdf', `/api/duties/attendance-pdf${q}`], ['lettersPdf', `/api/duties/letters-pdf${q}`]].forEach(([id, href]) => {
+  [['exportExcel', `/api/duties/excel${q}`], ['chartPdf', `/api/duties/chart-pdf${q}`], ['attendancePdf', `/api/duties/attendance-pdf${q}`], ['attendanceExcel', `/api/duties/attendance-excel${q}`], ['lettersPdf', `/api/duties/letters-pdf${q}`]].forEach(([id, href]) => {
     const a = $(id);
     a.href = hasDuties ? href : '#';
     a.classList.toggle('disabled', !hasDuties);
@@ -1094,7 +1094,7 @@ async function init() {
     if ($(id).classList.contains('disabled')) return;
     downloadPdfWithOptions($(id).getAttribute('href'));
   }));
-  $('exportExcel').addEventListener('click', (e) => { if ($('exportExcel').classList.contains('disabled')) e.preventDefault(); });
+  ['exportExcel', 'attendanceExcel'].forEach((id) => $(id).addEventListener('click', (e) => { if ($(id).classList.contains('disabled')) e.preventDefault(); }));
 
   await Promise.all([load(), renderUnavailability()]);
 }

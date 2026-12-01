@@ -8,7 +8,6 @@
     <button type="button" id="publishBtn" class="btn btn-outline-secondary btn-sm"></button>
     <a href="#" id="exportExcel" class="btn btn-outline-secondary btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Excel</a>
     <a href="#" id="chartPdf" class="btn btn-outline-secondary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>Duty chart</a>
-    <a href="#" id="attendancePdf" class="btn btn-outline-secondary btn-sm"><i class="bi bi-pen me-1"></i>Attendance sheet</a>
     <a href="#" id="lettersPdf" class="btn btn-outline-secondary btn-sm"><i class="bi bi-envelope-paper me-1"></i>Duty letters</a>
   </div>
 </div>
@@ -130,5 +129,20 @@
 </div>
 
 <div class="card-surface p-3 mt-3" id="reappearWrap"></div>
+
+<div class="card-surface p-3 mt-3" id="attendanceWrap">
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+    <div>
+      <h3 class="h6 fw-semibold mb-1"><i class="bi bi-pen me-1"></i>Invigilator attendance sheet</h3>
+      <div class="small text-muted">One page per centre per session (and per re-appear session): rooms, course codes, students and invigilators,
+        with space for arrival time and signature, students present / absent, copies issued, supplementary sheets, unused copies returned,
+        UFM cases, signature on relieving and remarks. Reserves and the Deputy Superintendent / Superintendent sign-off are included.</div>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+      <a href="#" id="attendancePdf" class="btn btn-outline-primary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>Attendance sheet (PDF)</a>
+      <a href="#" id="attendanceExcel" class="btn btn-outline-success btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Attendance sheet (Excel)</a>
+    </div>
+  </div>
+</div>
 
 <div class="card-surface p-3 mt-3" id="loadWrap"></div>

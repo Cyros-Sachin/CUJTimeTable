@@ -10,6 +10,7 @@ use App\Core\Request;
 use App\Core\Response;
 use App\Core\Validator;
 use App\Services\AuditService;
+use App\Services\DutyAttendanceService;
 use App\Services\DutyExportService;
 use App\Services\DutyLetterMailService;
 use App\Services\DutyService;
@@ -346,6 +347,22 @@ class DutyController
         $pdf = PdfService::renderDutyAttendancePdf($overview, $extras);
         AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE', 'duty_rosters', (string) $overview['roster']['id'], ['serial' => $extras['serial']], $request->ip);
         Response::streamPdf($pdf, 'CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . '.pdf', false);
+    }
+
+    public function attendanceExcel(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = self::overviewWithDuties($request);
+        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx(DutyAttendanceService::workbook($overview));
+        AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE_EXCEL', 'duty_rosters', (string) $overview['roster']['id'], null, $request->ip);
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . '.xlsx"');
+        header('Cache-Control: no-store');
+        $writer->save('php://output');
+        exit;
     }
 
     /** One letter per staff member on duty; ?staff_id= limits it to one person. */

@@ -197,8 +197,7 @@ class PdfService
     {
         $html = View::renderPartial('pdf/duty-attendance', self::brandingParams() + [
             'cycle' => $overview['cycle'],
-            'slots' => $overview['slots'],
-            'reappear' => $overview['reappear'] ?? [],
+            'pages' => DutyAttendanceService::pages($overview),
             'superintendent' => $overview['superintendent'] ?? null,
             'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
             'serial' => $extras['serial'] ?? null,
