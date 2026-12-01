@@ -115,7 +115,7 @@ class SeatingService
             'Room / Class: room or class name as it should appear on the duty chart, up to ' . DutyService::ROOM_NAME_MAX . ' characters, unique within a session.',
             'Students: number of students seated in that room for that session (1-' . DutyService::ROOM_STUDENTS_MAX . ').',
             'Course Codes (optional): the papers written in that room, comma separated, e.g. "BVOB3G004T, UCSE0O001T". They must be papers of that date and session; the duty letters print their code and name.',
-            'Centre (optional): the examination centre / building of the room, e.g. DDE, Aryabhatta. Blank = the first word of the room name ("DDE Room No. 02" -> DDE). Each centre in a session gets ' . $roster['deputy_per_centre'] . ' Deputy Superintendent(s) and ' . $roster['reserve_per_slot'] . ' reserve(s) (change in Rotation settings).',
+            'Centre (optional): the examination centre / building of the room, e.g. DDE, Aryabhatta. Blank = the first word of the room name ("DDE Room No. 02" -> DDE). Each centre in a session gets ' . $roster['reserve_per_slot'] . ' reserve(s) (change in Rotation settings); its Deputy Superintendent (one for the whole examination) is set on the Duties page.',
             "Teachers per room: up to {$roster['room_threshold']} students -> {$roster['per_room_small']}, more than {$roster['room_threshold']} -> {$roster['per_room_large']} (change in Rotation settings).",
             'Uploading replaces the seating of every date + session in the file. Sessions not in the file keep their current seating, so you can upload one day at a time.',
             'This file starts with the seating already saved, so you can edit it and upload it again.',

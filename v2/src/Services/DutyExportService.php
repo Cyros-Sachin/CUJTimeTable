@@ -67,14 +67,20 @@ class DutyExportService
         return DutyService::roleLabel($role, true);
     }
 
-    /** Deputies or reserves of a slot, centre by centre: "DDE: A; B". */
+    /** Deputy Superintendents or reserves of a slot, centre by centre: "DDE: A; B". */
     private static function centreText(array $s, string $key): string
     {
         $lines = [];
         foreach ($s['centres'] as $c) {
-            $people = array_map([self::class, 'person'], $c[$key]);
-            $short = $c[$key === 'deputies' ? 'deputy_shortfall' : 'reserve_shortfall'];
-            $line = ($people ? implode('; ', $people) : '-') . ($short > 0 ? "  [{$short} short]" : '');
+            if ($key === 'deputy') {
+                if ($c['centre'] === null) {
+                    continue;
+                }
+                $line = $c['deputy'] ? self::person($c['deputy']) : '- [not assigned]';
+            } else {
+                $people = array_map([self::class, 'person'], $c['reserves']);
+                $line = ($people ? implode('; ', $people) : '-') . ($c['reserve_shortfall'] > 0 ? "  [{$c['reserve_shortfall']} short]" : '');
+            }
             $lines[] = ($c['centre'] !== null ? $c['centre'] . ': ' : '') . $line;
         }
         return implode("\n", $lines);
@@ -98,11 +104,11 @@ class DutyExportService
                 ddmmyyyy($s['exam_date']), $s['weekday'], $s['time_slot_label'], $s['paper_count'], $s['total_students'],
                 $s['has_seating'] ? count($s['rooms']) : 'No seating', $s['required'],
                 self::invigilatorText($s),
-                self::centreText($s, 'deputies'),
+                self::centreText($s, 'deputy'),
                 self::centreText($s, 'reserves'),
-                $s['shortfall'] + $s['reserve_shortfall'] + $s['deputy_shortfall'],
+                $s['shortfall'] + $s['reserve_shortfall'],
             ], null, "A{$r}", true);
-            if ($s['shortfall'] + $s['reserve_shortfall'] + $s['deputy_shortfall'] > 0) {
+            if ($s['shortfall'] + $s['reserve_shortfall'] > 0) {
                 $chart->getStyle("K{$r}")->getFont()->setBold(true)->getColor()->setARGB('FFB91C1C');
             }
             $r++;
@@ -123,7 +129,7 @@ class DutyExportService
         }
         $r = 2;
         foreach ($overview['slots'] as $s) {
-            foreach (array_merge($s['deputies'], $s['invigilators'], $s['reserves']) as $a) {
+            foreach (array_merge($s['invigilators'], $s['reserves']) as $a) {
                 $place = $a['room_name'] ?? ($a['role'] !== 'INVIGILATOR' && $a['centre'] !== null ? 'Centre: ' . $a['centre'] : '');
                 $roster->fromArray([
                     $r - 1, ddmmyyyy($s['exam_date']), $s['weekday'], $s['time_slot_label'], self::roleLabel($a['role']),
@@ -141,7 +147,7 @@ class DutyExportService
         // 3. Staff summary: duty load per person, to check the rotation is even.
         $summary = $wb->createSheet();
         $summary->setTitle('Staff Summary');
-        self::header($summary, ['Employee Code', 'Name', 'Department', 'Designation', 'Invigilation', 'Deputy Supdt.', 'Reserve', 'Total', 'Duty Dates'],
+        self::header($summary, ['Employee Code', 'Name', 'Department', 'Designation', 'Invigilation', 'Whole-exam role', 'Reserve', 'Total', 'Duty Dates'],
             [15, 28, 44, 22, 12, 12, 10, 8, 70]);
         $r = 2;
         foreach ($overview['staff_load'] as $l) {
@@ -150,13 +156,39 @@ class DutyExportService
                 . (['RESERVE' => ' (R)', 'DEPUTY' => ' (DS)'][$d['role']] ?? ''), $l['duties']);
             $summary->fromArray([
                 $l['employee_code'], $l['name'], $l['department_name'] ?? '', $l['designation'] ?? '',
-                $l['invigilator'], $l['deputy'], $l['reserve'], $l['total'], implode('; ', $dates),
+                $l['invigilator'],
+                $l['is_superintendent'] ? 'Superintendent' : ($l['deputy_centre'] !== null ? 'Deputy Supdt. (' . $l['deputy_centre'] . ')' : ''),
+                $l['reserve'], $l['total'], implode('; ', $dates),
             ], null, "A{$r}", true);
             $summary->getCell("A{$r}")->setValueExplicit($l['employee_code'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
             $r++;
         }
         $summary->getStyle('I2:I' . max(2, $r - 1))->getAlignment()->setWrapText(true);
         self::finish($summary);
+
+        // 4. Superintendent and Deputy Superintendents (whole examination).
+        $roles = $wb->createSheet();
+        $roles->setTitle('Superintendents');
+        self::header($roles, ['Role', 'Centre', 'Days', 'Sessions', 'From', 'To', 'Employee Code', 'Name', 'Department', 'Designation', 'Email', 'Phone'],
+            [24, 16, 8, 10, 12, 12, 15, 28, 44, 22, 30, 14]);
+        $sup = $overview['superintendent'] ?? null;
+        $dates = array_column($overview['slots'], 'exam_date');
+        $rowsOut = [['Superintendent', 'All centres', count(array_unique($dates)), count($overview['slots']),
+            $dates ? ddmmyyyy(min($dates)) : '', $dates ? ddmmyyyy(max($dates)) : '', $sup]];
+        foreach ($overview['centre_deputies'] ?? [] as $c) {
+            $rowsOut[] = ['Deputy Superintendent', $c['centre'], $c['days'], $c['sessions'],
+                $c['first_date'] ? ddmmyyyy($c['first_date']) : '', $c['last_date'] ? ddmmyyyy($c['last_date']) : '', $c['deputy']];
+        }
+        $r = 2;
+        foreach ($rowsOut as [$role, $centre, $days, $sessions, $from, $to, $p]) {
+            $roles->fromArray([$role, $centre, $days, $sessions, $from, $to,
+                $p['employee_code'] ?? 'NOT ASSIGNED', $p['name'] ?? '', $p['department_name'] ?? '', $p['designation'] ?? '',
+                $p['email'] ?? '', $p['phone'] ?? ''], null, "A{$r}", true);
+            $roles->getCell("G{$r}")->setValueExplicit((string) ($p['employee_code'] ?? 'NOT ASSIGNED'), \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            $roles->getCell("L{$r}")->setValueExplicit((string) ($p['phone'] ?? ''), \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            $r++;
+        }
+        self::finish($roles);
 
         $wb->setActiveSheetIndex(0);
         return $wb;

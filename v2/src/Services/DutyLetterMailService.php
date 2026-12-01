@@ -18,6 +18,13 @@ class DutyLetterMailService
     public static function dutiesHash(array $person): string
     {
         $parts = array_map(static fn ($d) => [$d['exam_date'], (int) $d['time_slot_id'], $d['role'], (string) ($d['room'] ?? $d['centre'] ?? '')], $person['duties']);
+        // Whole-exam roles change the letter too (added only when set, so older hashes stay valid).
+        if (!empty($person['is_superintendent'])) {
+            $parts[] = ['SUPERINTENDENT'];
+        }
+        if (!empty($person['deputy_centre'])) {
+            $parts[] = ['DEPUTY', $person['deputy_centre'], count($person['deputy_sessions'] ?? [])];
+        }
         return sha1((string) json_encode($parts));
     }
 
@@ -77,7 +84,7 @@ class DutyLetterMailService
                 break;
             }
         }
-        if (!$person || $person['total'] === 0) {
+        if (!$person || !DutyService::hasLetter($person)) {
             throw new HttpException(404, 'NOT_FOUND', 'This staff member has no duties in this roster');
         }
         $email = trim((string) ($person['email'] ?? ''));
@@ -113,6 +120,22 @@ class DutyLetterMailService
 
         $lines = [];
         $rows = '';
+        // Whole-exam roles first: Superintendent, or Deputy Superintendent of one centre.
+        $wholeExam = [];
+        if (!empty($person['is_superintendent'])) {
+            $wholeExam[] = ['Superintendent', 'Whole examination', $person['superintendent_sessions'] ?? []];
+        }
+        if (!empty($person['deputy_centre'])) {
+            $wholeExam[] = ['Deputy Superintendent', 'Centre: ' . $person['deputy_centre'], $person['deputy_sessions'] ?? []];
+        }
+        foreach ($wholeExam as [$label, $where, $sessions]) {
+            $dates = array_values(array_unique(array_column($sessions, 'exam_date')));
+            $when = $dates ? 'All sessions, ' . ddmmyyyy($dates[0]) . ' to ' . ddmmyyyy($dates[count($dates) - 1]) . ' (' . count($dates) . ' days)' : 'All sessions';
+            $lines[] = '- ' . $when . ': ' . $label . ', ' . $where;
+            $rows .= '<tr><td style="padding:4px 10px;border:1px solid #d1d5db">' . $e($when) . '</td>'
+                . '<td style="padding:4px 10px;border:1px solid #d1d5db"><strong>' . $e($label) . '</strong></td>'
+                . '<td style="padding:4px 10px;border:1px solid #d1d5db">' . $e($where) . '</td></tr>';
+        }
         foreach ($person['duties'] as $d) {
             $when = ddmmyyyy($d['exam_date']) . ' (' . $d['weekday'] . '), ' . $d['time_slot_label'];
             $place = DutyService::dutyPlace($d);
@@ -126,7 +149,7 @@ class DutyLetterMailService
         $text = implode("\n", array_merge([
             "Dear {$person['name']},",
             '',
-            "You have been assigned the following invigilation duties for the {$exam}:",
+            "You have been assigned the following examination duties for the {$exam}:",
             '',
         ], $lines, [
             '',
@@ -137,15 +160,15 @@ class DutyLetterMailService
         ]));
         $html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#1f2937;max-width:620px">'
             . '<p>Dear ' . $e($person['name']) . ',</p>'
-            . '<p>You have been assigned the following invigilation duties for the <strong>' . $e($exam) . '</strong>:</p>'
+            . '<p>You have been assigned the following examination duties for the <strong>' . $e($exam) . '</strong>:</p>'
             . '<table style="border-collapse:collapse;margin:8px 0 12px">'
             . '<tr style="background:#f3f4f6"><th style="padding:4px 10px;border:1px solid #d1d5db;text-align:left">Date &amp; session</th>'
             . '<th style="padding:4px 10px;border:1px solid #d1d5db;text-align:left">Duty</th>'
-            . '<th style="padding:4px 10px;border:1px solid #d1d5db;text-align:left">Room</th></tr>'
+            . '<th style="padding:4px 10px;border:1px solid #d1d5db;text-align:left">Room / Centre</th></tr>'
             . $rows . '</table>'
             . '<p>Your duty letter is attached.</p>'
             . '<p style="color:#6b7280">Examination Cell, Central University of Jammu</p></div>';
 
-        return ['subject' => "Invigilation duty letter - {$exam}", 'text' => $text, 'html' => $html];
+        return ['subject' => "Examination duty letter - {$exam}", 'text' => $text, 'html' => $html];
     }
 }

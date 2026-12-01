@@ -53,11 +53,6 @@
           <div class="invalid-text" data-error-for="reserve_per_slot"></div>
         </div>
         <div class="col-6">
-          <label class="form-label small" for="set_deputy">Deputy Superintendents per centre per session <span class="text-muted">(added by hand)</span></label>
-          <input type="number" min="0" max="10" class="form-control form-control-sm" id="set_deputy" name="deputy_per_centre" />
-          <div class="invalid-text" data-error-for="deputy_per_centre"></div>
-        </div>
-        <div class="col-6">
           <label class="form-label small" for="set_day">Max duties per day</label>
           <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_day" name="max_per_day" />
           <div class="invalid-text" data-error-for="max_per_day"></div>
@@ -101,6 +96,8 @@
     <div class="card-surface p-3 h-100" id="unavailWrap"></div>
   </div>
 </div>
+
+<div class="card-surface p-3 mb-3" id="rolesWrap"></div>
 
 <div class="row g-3">
   <div class="col-12">

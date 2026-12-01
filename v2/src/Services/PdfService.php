@@ -158,6 +158,8 @@ class PdfService
         $html = View::renderPartial('pdf/duty-chart', self::brandingParams() + [
             'cycle' => $overview['cycle'],
             'slots' => $overview['slots'],
+            'superintendent' => $overview['superintendent'] ?? null,
+            'centreDeputies' => $overview['centre_deputies'] ?? [],
             'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
             'serial' => $extras['serial'] ?? null,
             'note' => $extras['note'] ?? null,

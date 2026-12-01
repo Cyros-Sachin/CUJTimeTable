@@ -143,6 +143,8 @@ $router->get('/api/duties/excel', [DutyController::class, 'excel']);
 $router->get('/api/duties/chart-pdf', [DutyController::class, 'chartPdf']);
 $router->get('/api/duties/letters-pdf', [DutyController::class, 'lettersPdf']);
 $router->post('/api/duties/letters/email', [DutyController::class, 'emailLetter']);
+$router->put('/api/duties/centre-deputy', [DutyController::class, 'setCentreDeputy']);
+$router->put('/api/duties/superintendent', [DutyController::class, 'setSuperintendent']);
 $router->post('/api/duties/assignments/swap', [DutyController::class, 'swapAssignments']);
 $router->post('/api/duties/assignments', [DutyController::class, 'addAssignment']);
 $router->put('/api/duties/assignments/{id}', [DutyController::class, 'replaceAssignment']);

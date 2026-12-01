@@ -13,7 +13,10 @@ let staffList = [];
 
 const $ = (id) => document.getElementById(id);
 const isPublished = () => overview && overview.roster.status === 'PUBLISHED';
-const roleLabel = (role) => ({ RESERVE: 'Reserve', DEPUTY: 'Deputy Superintendent' }[role] || 'Invigilator');
+const roleLabel = (role) => (role === 'RESERVE' ? 'Reserve' : 'Invigilator');
+/** Gets a duty letter: per-session duties, or Superintendent / Deputy Superintendent for the whole exam. */
+const hasLetter = (l) => l.total > 0 || !!l.deputy_centre || !!l.is_superintendent;
+const wholeRole = (l) => (l.is_superintendent ? 'Superintendent' : (l.deputy_centre ? `Deputy Supdt. (${l.deputy_centre})` : ''));
 
 function errorMessage(err, fallback) {
   return err instanceof ApiError ? err.message : fallback;
@@ -186,7 +189,7 @@ async function editSeating(slot) {
   const r = overview.roster;
   const tbody = q('rows');
   q('title').textContent = `Seating · ${ddmmyyyy(slot.exam_date)} (${slot.weekday}) ${slot.time_slot_label}`;
-  q('hint').textContent = `${slot.total_students} students registered in this session. Each room gets ${r.per_room_small} teacher(s), or ${r.per_room_large} if it seats more than ${r.room_threshold}. Course codes are optional; the duty letters print them. Centre: blank = first word of the room name; each centre gets ${r.deputy_per_centre} Deputy Superintendent(s) and ${r.reserve_per_slot} reserve(s).`;
+  q('hint').textContent = `${slot.total_students} students registered in this session. Each room gets ${r.per_room_small} teacher(s), or ${r.per_room_large} if it seats more than ${r.room_threshold}. Course codes are optional; the duty letters print them. Centre: blank = first word of the room name; each centre gets ${r.reserve_per_slot} reserve(s) per session.`;
   q('error').textContent = '';
   tbody.innerHTML = '';
   (slot.rooms.length ? slot.rooms : [{ room: '', students: '' }]).forEach((x) => tbody.appendChild(seatingRow(x.room, x.students, (x.course_codes || []).join(', '), x.centre || '')));
@@ -425,7 +428,6 @@ function renderHeader() {
   f.students_per_invigilator.value = r.students_per_invigilator;
   f.min_per_slot.value = r.min_per_slot;
   f.reserve_per_slot.value = r.reserve_per_slot;
-  f.deputy_per_centre.value = r.deputy_per_centre ?? 1;
   f.max_per_day.value = r.max_per_day;
   f.max_duties_asst.value = r.max_duties_asst;
   f.max_duties_assoc.value = r.max_duties_assoc;
@@ -457,7 +459,7 @@ function renderStats() {
   $('statsRow').innerHTML = '';
   $('statsRow').append(
     stat('Exam slots', t.slots, `${t.slots_with_seating} with seating · ${t.rooms} rooms · ${t.centres || 0} centre-sessions`),
-    stat('Duties assigned', t.assigned, `of ${t.required + t.reserve_required + (t.deputy_required || 0)} needed (incl. ${t.deputy_required || 0} deputy, ${t.reserve_required} reserve)`),
+    stat('Duties assigned', t.assigned, `of ${t.required + t.reserve_required} needed (incl. ${t.reserve_required} reserve)${t.deputy_shortfall ? ` · ${t.deputy_shortfall} centre(s) without deputy` : ''}`),
     stat('Staff on duty', `${t.staff_on_duty} / ${t.active_staff}`, t.active_staff ? `load ${t.min_load}–${t.max_load} per person` : 'no active staff'),
     stat('Unfilled', short, short ? 'not enough eligible staff' : 'all slots covered', short > 0),
   );
@@ -505,20 +507,87 @@ function addButton(slot, role, room = null, centre = null) {
   return el('button', { type: 'button', class: 'btn btn-sm btn-link p-0 small', onclick: () => addToSlot(slot, role, room, centre) }, [el('i', { class: 'bi bi-plus-circle me-1' }), 'Add']);
 }
 
-/** Deputy Superintendents and reserves, centre by centre. */
+/** Reserves centre by centre, with the centre's Deputy Superintendent (set in the Superintendents card). */
 function centresCell(s) {
-  return (s.centres || []).map((c) => {
-    const line = (label, list, required, role) => el('div', { class: 'd-flex flex-wrap align-items-center gap-1' }, [
-      el('span', { class: `small ${list.length < required ? 'text-danger fw-semibold' : 'text-muted'}`, style: 'min-width: 5.5rem' }, `${label} ${list.length}/${required}`),
-      ...list.map((a) => dutyChip(s, a)),
-      list.length < required || !required ? addButton(s, role, null, c.centre) : '',
-    ]);
-    return el('div', { class: 'py-1 border-bottom' }, [
-      c.centre ? el('div', { class: 'small fw-semibold' }, [c.centre, el('span', { class: 'text-muted fw-normal' }, ` · ${c.rooms} rooms · ${c.students} st.`)]) : '',
-      line('Deputy', c.deputies, c.deputy_required, 'DEPUTY'),
-      line('Reserve', c.reserves, c.reserve_required, 'RESERVE'),
-    ]);
-  });
+  return (s.centres || []).map((c) => el('div', { class: 'py-1 border-bottom' }, [
+    c.centre ? el('div', { class: 'small fw-semibold' }, [c.centre, el('span', { class: 'text-muted fw-normal' }, ` · ${c.rooms} rooms · ${c.students} st.`)]) : '',
+    c.centre ? el('div', { class: `small ${c.deputy ? 'text-muted' : 'text-danger'}` }, `Deputy: ${c.deputy ? c.deputy.name : 'not assigned'}`) : '',
+    el('div', { class: 'd-flex flex-wrap align-items-center gap-1' }, [
+      el('span', { class: `small ${c.reserves.length < c.reserve_required ? 'text-danger fw-semibold' : 'text-muted'}`, style: 'min-width: 5.5rem' }, `Reserve ${c.reserves.length}/${c.reserve_required}`),
+      ...c.reserves.map((a) => dutyChip(s, a)),
+      c.reserves.length < c.reserve_required || !c.reserve_required ? addButton(s, 'RESERVE', null, c.centre) : '',
+    ]),
+  ]));
+}
+
+// ---- Superintendent and Deputy Superintendents (whole examination) ----------------------
+
+async function pickWholeExamStaff(title) {
+  const items = overview.staff_load.filter((l) => l.is_active).map((l) => ({
+    value: l.staff_id,
+    label: `${l.name} (${l.employee_code})`,
+    sub: [l.designation, l.department_name].filter(Boolean).join(' · '),
+    search: `${l.name} ${l.employee_code} ${l.department_name || ''}`.toLowerCase(),
+    badges: [
+      ...(wholeRole(l) ? [{ text: wholeRole(l), cls: 'chip-reappear' }] : []),
+      ...(l.total ? [{ text: `${l.total} dut${l.total === 1 ? 'y' : 'ies'} (will be removed)`, cls: 'chip-neutral' }] : []),
+    ],
+  }));
+  return pick({ title, items, emptyText: 'No active staff. Add staff in Admin > Duty Staff.' });
+}
+
+async function setWholeExamRole(url, body, okMessage) {
+  try {
+    const res = await apiSend('PUT', url, { cycle_id: cycleId, ...body });
+    const removed = res.data.removed_duties || 0;
+    toast(removed ? `${okMessage} ${removed} invigilation/reserve duty(ies) removed; regenerate to refill them.` : okMessage, removed ? 'warning' : 'success');
+    await load();
+  } catch (err) {
+    toast(errorMessage(err, 'Could not save'), 'error');
+  }
+}
+
+function renderRoles() {
+  const wrap = $('rolesWrap');
+  wrap.innerHTML = '';
+  const locked = isPublished();
+  const sup = overview.superintendent;
+  const centres = overview.centre_deputies || [];
+  const person = (p) => (p ? [el('span', { class: 'fw-semibold' }, p.name), el('span', { class: 'text-muted small' }, ` (${p.employee_code})${p.department_name ? ` · ${p.department_name}` : ''}`)]
+    : el('span', { class: 'text-danger fw-semibold' }, 'Not assigned'));
+  const actions = (p, onSet, onClear) => (locked ? '' : [
+    el('button', { type: 'button', class: 'btn btn-sm btn-outline-primary me-1', onclick: onSet }, p ? 'Change' : 'Assign'),
+    p ? el('button', { type: 'button', class: 'btn btn-sm btn-outline-danger', onclick: onClear }, 'Remove') : '',
+  ]);
+
+  const rows = [el('tr', {}, [
+    el('td', { class: 'fw-semibold' }, 'Superintendent'),
+    el('td', { class: 'small text-muted' }, `Whole examination · all centres · ${overview.slots.length} sessions`),
+    el('td', {}, person(sup)),
+    el('td', { class: 'text-end text-nowrap' }, actions(sup,
+      async () => { const id = await pickWholeExamStaff('Superintendent of the whole examination'); if (id) setWholeExamRole('/duties/superintendent', { staff_id: id }, 'Superintendent set.'); },
+      () => setWholeExamRole('/duties/superintendent', { staff_id: null }, 'Superintendent removed.'))),
+  ])];
+  centres.forEach((c) => rows.push(el('tr', { class: c.in_use ? '' : 'text-muted' }, [
+    el('td', { class: 'fw-semibold' }, `Deputy Superintendent · ${c.centre}`),
+    el('td', { class: 'small text-muted' }, c.in_use ? `${c.days} days · ${c.sessions} sessions · ${ddmmyyyy(c.first_date)} to ${ddmmyyyy(c.last_date)}` : 'No longer in the seating'),
+    el('td', {}, person(c.deputy)),
+    el('td', { class: 'text-end text-nowrap' }, actions(c.deputy,
+      async () => { const id = await pickWholeExamStaff(`Deputy Superintendent · centre ${c.centre} (all sessions)`); if (id) setWholeExamRole('/duties/centre-deputy', { centre: c.centre, staff_id: id }, `Deputy Superintendent of ${c.centre} set.`); },
+      () => setWholeExamRole('/duties/centre-deputy', { centre: c.centre, staff_id: null }, `Deputy Superintendent of ${c.centre} removed.`))),
+  ])));
+
+  wrap.append(
+    el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
+      el('h3', { class: 'h6 fw-semibold mb-0' }, 'Superintendent & Deputy Superintendents'),
+      el('span', { class: 'small text-muted' }, 'One person each for the whole examination, the same every day. They get no invigilation or reserve duty.'),
+    ]),
+    centres.length ? '' : el('p', { class: 'small text-muted mb-2' }, 'Centres appear here once the seating is uploaded (one Deputy Superintendent per centre).'),
+    el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
+      el('thead', {}, el('tr', {}, ['Role', 'Covers', 'Person', ''].map((h) => el('th', {}, h)))),
+      el('tbody', {}, rows),
+    ])),
+  );
 }
 
 /** Invigilators cell: room by room when the session has seating, else one list. */
@@ -615,11 +684,11 @@ function shortStamp(ts) {
 
 const hasEmail = (l) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((l.email || '').trim());
 /** On duty, has an email, and was never sent / failed / duties changed since sending. */
-const needsLetter = (l) => l.total > 0 && hasEmail(l)
+const needsLetter = (l) => hasLetter(l) && hasEmail(l)
   && (!l.letter_email?.status || l.letter_email.status === 'FAILED' || l.letter_email.changed);
 
 function letterStatusChip(l) {
-  if (l.total === 0) return '';
+  if (!hasLetter(l)) return '';
   const s = l.letter_email || {};
   if (!hasEmail(l)) return el('span', { class: 'chip chip-neutral', title: 'Add an email address in Admin > Duty Staff' }, 'No email');
   if (!s.status) return el('span', { class: 'chip chip-neutral' }, 'Not sent');
@@ -642,8 +711,8 @@ function openEmailDialog(single = null) {
   if (emailModalEl) emailModalEl.remove();
   const staffLoad = overview.staff_load;
   const pending = staffLoad.filter(needsLetter);
-  const everyone = staffLoad.filter((l) => l.total > 0 && hasEmail(l));
-  const noEmail = staffLoad.filter((l) => l.total > 0 && !hasEmail(l));
+  const everyone = staffLoad.filter((l) => hasLetter(l) && hasEmail(l));
+  const noEmail = staffLoad.filter((l) => hasLetter(l) && !hasEmail(l));
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem('pdfOptions') || '{}'); } catch { saved = {}; }
 
@@ -756,7 +825,7 @@ function renderLoad() {
   wrap.innerHTML = '';
   const load = overview.staff_load;
   const blocked = emailBlockedReason();
-  const onDuty = load.filter((l) => l.total > 0);
+  const onDuty = load.filter(hasLetter);
   const sentOk = onDuty.filter((l) => l.letter_email?.status === 'SENT' && !l.letter_email.changed).length;
   wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
     el('h3', { class: 'h6 fw-semibold mb-0' }, 'Duty load per staff member'),
@@ -780,7 +849,7 @@ function renderLoad() {
     el('td', {}, [l.name, l.is_active ? '' : el('span', { class: 'chip chip-neutral ms-1' }, 'Inactive')]),
     el('td', { class: 'small' }, l.department_name || '—'),
     el('td', {}, String(l.invigilator)),
-    el('td', {}, String(l.deputy || 0)),
+    el('td', { class: 'small' }, wholeRole(l) ? el('span', { class: 'chip chip-open' }, wholeRole(l)) : ''),
     el('td', {}, String(l.reserve)),
     el('td', {
       class: `fw-semibold${l.max_duties != null && l.total > l.max_duties ? ' text-danger' : ''}`,
@@ -788,7 +857,7 @@ function renderLoad() {
     }, l.max_duties != null ? `${l.total} / ${l.max_duties}` : String(l.total)),
     el('td', { class: 'small' }, l.duties.map((d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${{ RESERVE: ' (R)', DEPUTY: ' (DS)' }[d.role] || ''}${d.centre ? ` ${d.centre}` : ''}`).join('; ')),
     el('td', { class: 'text-nowrap' }, letterStatusChip(l)),
-    el('td', { class: 'text-end text-nowrap' }, l.total > 0
+    el('td', { class: 'text-end text-nowrap' }, hasLetter(l)
       ? [
         el('button', {
           type: 'button', class: 'btn btn-sm btn-link', title: 'Duty letter PDF',
@@ -802,7 +871,7 @@ function renderLoad() {
       : ''),
   ]));
   wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Deputy', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
+    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Whole-exam role', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows),
   ])));
 }
@@ -911,7 +980,6 @@ async function saveSettings(e) {
     students_per_invigilator: Number(f.students_per_invigilator.value),
     min_per_slot: Number(f.min_per_slot.value),
     reserve_per_slot: Number(f.reserve_per_slot.value),
-    deputy_per_centre: Number(f.deputy_per_centre.value),
     max_per_day: Number(f.max_per_day.value),
     max_duties_asst: Number(f.max_duties_asst.value),
     max_duties_assoc: Number(f.max_duties_assoc.value),
@@ -940,6 +1008,7 @@ async function load() {
   overview = (await apiGet(`/duties${buildQuery({ cycle_id: cycleId })}`)).data;
   renderHeader();
   renderStats();
+  renderRoles();
   renderSlots();
   renderLoad();
 }

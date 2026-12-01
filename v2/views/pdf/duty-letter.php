@@ -76,6 +76,47 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
     <div>Central University of Jammu</div>
   </div>
 
+<?php
+  // Whole-exam role: Superintendent (all sessions) or Deputy Superintendent of one centre.
+  $wholeRole = !empty($person['is_superintendent']) ? 'Superintendent' : (!empty($person['deputy_centre']) ? 'Deputy Superintendent' : null);
+  $wholeSessions = !empty($person['is_superintendent']) ? ($person['superintendent_sessions'] ?? []) : ($person['deputy_sessions'] ?? []);
+  $wholeDates = array_values(array_unique(array_column($wholeSessions, 'exam_date')));
+?>
+  <?php if ($wholeRole !== null): ?>
+  <div class="subject">Subject: Appointment as <?= e($wholeRole) ?> for the <?= pdf_text($examName) ?></div>
+
+  <div class="body-text">
+    Sir/Madam,<br />
+    You are hereby appointed as <b><?= e($wholeRole) ?></b><?php if ($wholeRole === 'Deputy Superintendent'): ?> of
+    <b>Centre <?= pdf_text($person['deputy_centre']) ?></b><?php endif; ?> for the <?= pdf_text($examName) ?>,
+    <?= $wholeDates ? 'from <b>' . e(ddmmyyyy($wholeDates[0])) . '</b> to <b>' . e(ddmmyyyy($wholeDates[count($wholeDates) - 1])) . '</b>, ' : '' ?>for all the
+    sessions listed below. You will not be assigned any invigilation or reserve duty during the examination.
+    You are requested to report at least 45 minutes before the start of each session.
+  </div>
+
+  <table class="duties">
+    <thead>
+      <tr><th style="width:10%">S.No.</th><th style="width:22%">Date</th><th style="width:20%">Day</th><th style="width:24%">Time</th><th style="width:24%"><?= $wholeRole === 'Superintendent' ? 'Duty' : 'Centre' ?></th></tr>
+    </thead>
+    <tbody>
+      <?php foreach ($wholeSessions as $i => $ws): ?>
+      <tr>
+        <td><?= $i + 1 ?></td>
+        <td><?= e(ddmmyyyy($ws['exam_date'])) ?></td>
+        <td><?= e($ws['weekday']) ?></td>
+        <td><?= e($ws['time_slot_label']) ?></td>
+        <td><?= $wholeRole === 'Superintendent' ? 'Superintendent' : pdf_text($person['deputy_centre']) . (isset($ws['rooms']) ? ' (' . (int) $ws['rooms'] . ' rooms)' : '') ?></td>
+      </tr>
+      <?php endforeach; ?>
+      <?php if (!$wholeSessions): ?>
+      <tr><td colspan="5" class="muted">All sessions of the examination (seating not uploaded yet)</td></tr>
+      <?php endif; ?>
+    </tbody>
+  </table>
+  <?php endif; ?>
+
+  <?php if ($person['duties']): ?>
+  <?php if ($wholeRole === null): ?>
   <div class="subject">Subject: Invigilation duty for the <?= pdf_text($examName) ?></div>
 
   <div class="body-text">
@@ -84,6 +125,7 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
     listed below. You are requested to report at the examination centre at least 30 minutes before the
     start of each session.
   </div>
+  <?php endif; ?>
 
   <table class="duties">
     <thead>
@@ -107,8 +149,6 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
             <?= implode('<br />', array_map(static fn ($c) => pdf_text($c['name']), $d['courses'])) ?>
           <?php elseif ($d['role'] === 'RESERVE'): ?>
             <span class="muted">As directed by the Centre Superintendent</span>
-          <?php elseif ($d['role'] === 'DEPUTY'): ?>
-            <span class="muted">Supervision of all rooms of the centre, as directed by the Centre Superintendent</span>
           <?php else: ?>
             <span class="muted">As per the seating plan of the room</span>
           <?php endif; ?>
@@ -117,12 +157,18 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
       <?php endforeach; ?>
     </tbody>
   </table>
+  <?php endif; ?>
 
   <div style="font-weight:bold">Instructions</div>
   <ol class="instructions">
+    <?php if ($wholeRole === 'Superintendent'): ?>
+    <li>The Superintendent is responsible for the conduct of the whole examination at all centres.</li>
+    <?php elseif ($wholeRole === 'Deputy Superintendent'): ?>
+    <li>The Deputy Superintendent supervises all rooms, invigilators and reserves of the centre in every session.</li>
+    <?php else: ?>
     <li>Duties can be exchanged only with the prior approval of the Examination Branch.</li>
     <li>Reserve invigilators must report at the scheduled time and remain available for the whole session.</li>
-    <li>Deputy Superintendents must report 45 minutes before the session and supervise the conduct of the examination at their centre.</li>
+    <?php endif; ?>
     <li>If you cannot perform a duty, inform the Examination Branch in writing well in advance.</li>
   </ol>
 

@@ -138,6 +138,31 @@ class DutyController
         Response::json(['id' => $id], 201);
     }
 
+    /** Deputy Superintendent of one centre for the whole cycle; staff_id null/empty removes them. */
+    public function setCentreDeputy(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $cycleId = self::cycleId($request);
+        $data = Validator::validate($request->all(), [
+            'centre' => ['required', 'string', 'max:' . DutyService::CENTRE_MAX],
+            'staff_id' => ['int', 'min:1'],
+        ]);
+        $result = DutyService::setCentreDeputy($cycleId, trim((string) $data['centre']), $data['staff_id'] ?? null, (int) $user['id']);
+        self::audit($user, 'DUTY_CENTRE_DEPUTY', null, $result + ['cycle_id' => $cycleId], $request);
+        Response::json($result);
+    }
+
+    /** Superintendent of the whole examination; staff_id null/empty clears it. */
+    public function setSuperintendent(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $cycleId = self::cycleId($request);
+        $data = Validator::validate($request->all(), ['staff_id' => ['int', 'min:1']]);
+        $result = DutyService::setSuperintendent($cycleId, $data['staff_id'] ?? null);
+        self::audit($user, 'DUTY_SUPERINTENDENT', null, $result + ['cycle_id' => $cycleId], $request);
+        Response::json($result);
+    }
+
     public function replaceAssignment(Request $request, array $params): void
     {
         $user = Auth::requireRole('EXAM_CELL');
@@ -313,7 +338,7 @@ class DutyController
         $user = Auth::requireRole('EXAM_CELL');
         $overview = self::overviewWithDuties($request);
         $staffId = $request->queryParam('staff_id');
-        $staff = array_values(array_filter($overview['staff_load'], fn ($s) => $s['total'] > 0
+        $staff = array_values(array_filter($overview['staff_load'], fn ($s) => DutyService::hasLetter($s)
             && ($staffId === null || $staffId === '' || $s['staff_id'] === (int) $staffId)));
         if (!$staff) {
             throw new HttpException(404, 'NOT_FOUND', 'This staff member has no duties in this roster');
