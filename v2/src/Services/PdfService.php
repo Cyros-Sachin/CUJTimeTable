@@ -76,14 +76,13 @@ class PdfService
     /**
      * @param array[] $paramsList each as accepted by renderDatesheetPdf(); one datesheet per page group.
      * @param array{serial?: ?string, note?: ?string} $extras serial goes on every datesheet's ref row;
-     *        the note is printed only once, at the end of the final datesheet.
+     *        the note is printed on every datesheet, below its "To, The Head" block.
      */
     public static function renderCombinedDatesheetPdf(array $paramsList, array $extras = []): string
     {
         $settings = self::settings();
         $mpdf = self::newMpdf('A4');
         $paramsList = array_values($paramsList);
-        $last = count($paramsList) - 1;
         $note = $extras['note'] ?? null;
         foreach ($paramsList as $params) {
             if ($note === null && !empty($params['note'])) {
@@ -96,7 +95,7 @@ class PdfService
             }
             $params['serial'] = $params['serial'] ?? ($extras['serial'] ?? null);
             $params['tag'] = $params['tag'] ?? ($extras['tag'] ?? null);
-            $params['note'] = $i === $last ? $note : null;
+            $params['note'] = $note;
             $mpdf->WriteHTML(self::datesheetHtml($params, $settings));
         }
         return $mpdf->Output('', 'S');
