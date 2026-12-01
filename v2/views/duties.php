@@ -8,6 +8,7 @@
     <button type="button" id="publishBtn" class="btn btn-outline-secondary btn-sm"></button>
     <a href="#" id="exportExcel" class="btn btn-outline-secondary btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Excel</a>
     <a href="#" id="chartPdf" class="btn btn-outline-secondary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>Duty chart</a>
+    <a href="#" id="attendancePdf" class="btn btn-outline-secondary btn-sm"><i class="bi bi-pen me-1"></i>Attendance sheet</a>
     <a href="#" id="lettersPdf" class="btn btn-outline-secondary btn-sm"><i class="bi bi-envelope-paper me-1"></i>Duty letters</a>
   </div>
 </div>

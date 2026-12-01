@@ -172,6 +172,25 @@ class PdfService
         return $mpdf->Output('', 'S');
     }
 
+    /** Invigilator attendance sheets: one page per centre per session, plus one per re-appear session. */
+    public static function renderDutyAttendancePdf(array $overview, array $extras = []): string
+    {
+        $html = View::renderPartial('pdf/duty-attendance', self::brandingParams() + [
+            'cycle' => $overview['cycle'],
+            'slots' => $overview['slots'],
+            'reappear' => $overview['reappear'] ?? [],
+            'superintendent' => $overview['superintendent'] ?? null,
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
+            'serial' => $extras['serial'] ?? null,
+            'note' => $extras['note'] ?? null,
+        ]);
+        $mpdf = self::newMpdf('A4-L', ['margin_left' => 7, 'margin_right' => 7, 'margin_top' => 7, 'margin_bottom' => 10, 'margin_footer' => 4]);
+        self::draftWatermark($mpdf, $overview['roster']);
+        $mpdf->SetHTMLFooter('<div style="text-align:center;font-size:7.5pt;">Invigilator Attendance Sheet &middot; ' . e($overview['cycle']['title'] . ' - ' . $overview['cycle']['month_year']) . ' &middot; Page {PAGENO} of {nbpg}</div>');
+        $mpdf->WriteHTML($html);
+        return $mpdf->Output('', 'S');
+    }
+
     /** One duty letter per staff member, each starting on a new page. */
     public static function renderDutyLettersPdf(array $overview, array $staff, array $extras = []): string
     {

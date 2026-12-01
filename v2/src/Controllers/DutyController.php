@@ -338,6 +338,16 @@ class DutyController
         Response::streamPdf($pdf, 'CUJ_Duty_Chart_' . self::fileLabel($overview['cycle']) . '.pdf', false);
     }
 
+    public function attendancePdf(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = self::overviewWithDuties($request);
+        $extras = pdf_extras($user, $request->query);
+        $pdf = PdfService::renderDutyAttendancePdf($overview, $extras);
+        AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE', 'duty_rosters', (string) $overview['roster']['id'], ['serial' => $extras['serial']], $request->ip);
+        Response::streamPdf($pdf, 'CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . '.pdf', false);
+    }
+
     /** One letter per staff member on duty; ?staff_id= limits it to one person. */
     public function lettersPdf(Request $request): void
     {
