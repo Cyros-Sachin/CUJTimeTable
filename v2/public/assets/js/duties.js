@@ -3,7 +3,7 @@
 
 import { apiGet, apiSend, apiUpload, ApiError, buildQuery } from './api.js';
 import { toast, confirmDialog, ddmmyyyy, el, clearFieldErrors, fieldErrorsFrom } from './ui.js';
-import { downloadPdfWithOptions } from './pdf-options.js';
+import { downloadPdfWithOptions, todayIso } from './pdf-options.js';
 
 const qs = new URLSearchParams(location.search);
 let cycleId = qs.get('cycle_id') ? Number(qs.get('cycle_id')) : null;
@@ -362,6 +362,9 @@ async function generate() {
     const res = await apiSend('POST', '/duties/generate', { cycle_id: cycleId });
     const r = res.data;
     toast(`${r.assigned} duties assigned across ${r.slots} slots${r.kept_manual ? `, ${r.kept_manual} manual kept` : ''}`);
+    if (r.raised_caps && r.raised_caps.length) {
+      toast(`Staff ran out, limits raised: ${r.raised_caps.map((c) => `${c.designation} ${c.from} → ${c.to}`).join(', ')}`, 'warning');
+    }
     if (r.shortfall > 0) toast(`${r.shortfall} duties could not be filled — not enough eligible staff`, 'warning');
     await load();
   } catch (err) {
@@ -428,6 +431,10 @@ function renderHeader() {
   f.per_room_small.value = r.per_room_small;
   f.per_room_large.value = r.per_room_large;
   f.exclude_own_department.checked = !!r.exclude_own_department;
+  f.auto_raise_caps.checked = r.auto_raise_caps === undefined ? true : !!r.auto_raise_caps;
+  const raised = [['Assistant Professor', r.max_duties_asst, r.raised_asst], ['Associate Professor', r.max_duties_assoc, r.raised_assoc], ['Professor', r.max_duties_prof, r.raised_prof]]
+    .filter(([, base, up]) => base > 0 && up > 0).map(([d, base, up]) => `${d} ${base} → ${base + up}`);
+  $('raisedCapsNote').textContent = raised.length ? `Raised by the last generation: ${raised.join(', ')}` : '';
   [...f.elements].forEach((input) => { input.disabled = isPublished(); });
   $('seatingTemplate').href = `/api/duties/seating/template${q}`;
   $('seatingUploadBtn').disabled = isPublished();
@@ -625,6 +632,8 @@ function openEmailDialog(single = null) {
   serial.value = saved.serial || '';
   const note = el('textarea', { class: 'form-control form-control-sm', rows: '2', maxlength: '2000', placeholder: 'Optional, printed at the end of the letter' });
   note.value = saved.note || '';
+  const issuedOn = el('input', { type: 'date', class: 'form-control form-control-sm' });
+  issuedOn.value = todayIso();
 
   const radios = single ? null : [
     ['pending', `Only those not sent yet, failed, or whose duties changed (${pending.length})`, pending],
@@ -656,6 +665,7 @@ function openEmailDialog(single = null) {
           ...radios,
           noEmail.length ? el('div', { class: 'small text-muted mt-2' }, `${noEmail.length} staff on duty have no email address and will be skipped (add it in Admin > Duty Staff).`) : '',
         ]),
+      el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Date on the letter (blank = today)'), issuedOn]),
       el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Serial Number'), serial]),
       el('div', { class: 'mb-3' }, [el('label', { class: 'form-label small mb-1' }, 'Note'), note]),
       progressWrap,
@@ -698,7 +708,7 @@ function openEmailDialog(single = null) {
       text.textContent = `Sending ${i + 1} of ${targets.length}: ${l.name}…`;
       try {
         const res = await apiSend('POST', '/duties/letters/email', {
-          cycle_id: cycleId, staff_id: l.staff_id, serial: serial.value.trim(), note: note.value.trim(),
+          cycle_id: cycleId, staff_id: l.staff_id, serial: serial.value.trim(), note: note.value.trim(), issued_on: issuedOn.value || todayIso(),
         });
         l.letter_email = res.data;
         sentAny = true;
@@ -889,6 +899,7 @@ async function saveSettings(e) {
     per_room_small: Number(f.per_room_small.value),
     per_room_large: Number(f.per_room_large.value),
     exclude_own_department: f.exclude_own_department.checked,
+    auto_raise_caps: f.auto_raise_caps.checked,
   };
   try {
     await apiSend('PUT', '/duties/settings', body);

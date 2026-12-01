@@ -1,6 +1,6 @@
-// PDF download options: Exam Cell admins get a small dialog to add an
-// optional serial number and note (printed at the end of the PDF) before
-// each download. Everyone else downloads directly.
+// PDF download options: Exam Cell admins get a small dialog to set the date
+// printed on the PDF (today by default) and add an optional serial number,
+// header word and note before each download. Everyone else downloads directly.
 
 import { apiGet } from './api.js';
 import { el } from './ui.js';
@@ -12,6 +12,7 @@ let modalEl = null;
 let serialInput = null;
 let noteInput = null;
 let tagInput = null;
+let dateInput = null;
 let pendingUrl = null;
 
 function currentUser() {
@@ -41,8 +42,15 @@ function save(values) {
   }
 }
 
-function withOptions(url, serial, note, tag) {
+/** Today as YYYY-MM-DD in the browser's time zone. */
+export function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function withOptions(url, serial, note, tag, issuedOn) {
   const target = new URL(url, location.origin);
+  target.searchParams.set('issued_on', issuedOn || todayIso());
   if (tag) target.searchParams.set('tag', tag);
   else target.searchParams.delete('tag');
   if (serial) target.searchParams.set('serial', serial);
@@ -54,6 +62,7 @@ function withOptions(url, serial, note, tag) {
 
 function ensureModal() {
   if (modalEl) return;
+  dateInput = el('input', { type: 'date', class: 'form-control', id: 'pdfOptDate', name: 'issued_on' });
   serialInput = el('input', { type: 'text', class: 'form-control', id: 'pdfOptSerial', name: 'serial', maxlength: '60', autocomplete: 'off', placeholder: 'e.g. CUJ/EXAM/2026/123' });
   tagInput = el('input', { type: 'text', class: 'form-control', id: 'pdfOptTag', name: 'tag', maxlength: '40', autocomplete: 'off', placeholder: 'e.g. Revised, Updated', list: 'pdfOptTagList' });
   noteInput = el('textarea', { class: 'form-control', id: 'pdfOptNote', name: 'note', rows: '4', maxlength: '2000', placeholder: 'e.g. Disclaimer: dates are subject to change' });
@@ -65,6 +74,11 @@ function ensureModal() {
     ]),
     el('div', { class: 'modal-body' }, [
       el('p', { class: 'small text-muted' }, 'All fields are optional. Leave them blank to download the PDF as is.'),
+      el('div', { class: 'mb-3' }, [
+        el('label', { class: 'form-label', for: 'pdfOptDate' }, 'Date'),
+        dateInput,
+        el('div', { class: 'form-text' }, 'Printed at the top-right of the PDF. Leave blank for today.'),
+      ]),
       el('div', { class: 'mb-3' }, [
         el('label', { class: 'form-label', for: 'pdfOptSerial' }, 'Serial Number'),
         serialInput,
@@ -100,12 +114,12 @@ function ensureModal() {
     const note = noteInput.value.trim();
     const tag = tagInput.value.trim();
     save({ serial, note, tag });
-    const target = withOptions(pendingUrl, serial, note, tag);
+    const target = withOptions(pendingUrl, serial, note, tag, dateInput.value);
     pendingUrl = null;
     bootstrap.Modal.getOrCreateInstance(modalEl).hide();
     window.location.href = target;
   });
-  modalEl.addEventListener('shown.bs.modal', () => serialInput.focus());
+  modalEl.addEventListener('shown.bs.modal', () => dateInput.focus());
   modalEl.addEventListener('hidden.bs.modal', () => { pendingUrl = null; });
 }
 
@@ -136,6 +150,7 @@ export async function downloadPdfWithOptions(url) {
   serialInput.value = saved.serial;
   noteInput.value = saved.note;
   tagInput.value = saved.tag;
+  dateInput.value = todayIso();
   await hideOpenModals();
   pendingUrl = url;
   bootstrap.Modal.getOrCreateInstance(modalEl).show();

@@ -30,6 +30,12 @@ use PDO;
  * cyclic. The starting order puts staff with the fewest duties in earlier PUBLISHED rosters first,
  * so the rotation carries on across exam cycles instead of restarting.
  *
+ * Auto-raise (setting, on by default): when an invigilator is still needed but everyone otherwise
+ * free is at their designation limit, that limit is raised by one duty - Assistant Professor first,
+ * then Associate Professor, then Professor - and the room is tried again. Raised limits hold for the
+ * rest of that generation (saved as raised_* on the roster; reset on the next generation or when a
+ * limit is edited). Reserves never raise limits.
+ *
  * Manual assignments (added / replaced / swapped by hand) are kept when the roster is regenerated
  * and count towards their slot's (and room's) requirement. A PUBLISHED roster is read-only.
  */
@@ -45,6 +51,7 @@ class DutyService
         'max_duties_asst' => ['int', 'min:0', 'max:100'],
         'max_duties_assoc' => ['int', 'min:0', 'max:100'],
         'max_duties_prof' => ['int', 'min:0', 'max:100'],
+        'auto_raise_caps' => ['bool'],
         'room_threshold' => ['int', 'min:1', 'max:1000'],
         'per_room_small' => ['int', 'min:1', 'max:10'],
         'per_room_large' => ['int', 'min:1', 'max:10'],
@@ -59,6 +66,16 @@ class DutyService
         'Assistant Professor' => 'max_duties_asst',
         'Associate Professor' => 'max_duties_assoc',
         'Professor' => 'max_duties_prof',
+    ];
+
+    /**
+     * Extra duties the last generation added to each designation limit (auto-raise). The order is
+     * the order limits are raised in when staff run out: Assistant, then Associate, then Professor.
+     */
+    public const RAISE_COLUMNS = [
+        'Assistant Professor' => 'raised_asst',
+        'Associate Professor' => 'raised_assoc',
+        'Professor' => 'raised_prof',
     ];
 
     public const ROOM_NAME_MAX = 60;
@@ -105,6 +122,11 @@ class DutyService
         foreach (['id', 'exam_cycle_id', 'students_per_invigilator', 'min_per_slot', 'reserve_per_slot', 'max_per_day',
             'max_duties_asst', 'max_duties_assoc', 'max_duties_prof', 'room_threshold', 'per_room_small', 'per_room_large', 'exclude_own_department'] as $k) {
             $r[$k] = (int) $r[$k];
+        }
+        // Columns from migration 011 (defaults until it has run).
+        $r['auto_raise_caps'] = (int) ($r['auto_raise_caps'] ?? 1);
+        foreach (self::RAISE_COLUMNS as $col) {
+            $r[$col] = (int) ($r[$col] ?? 0);
         }
         return $r;
     }
@@ -174,7 +196,10 @@ class DutyService
         return null;
     }
 
-    /** Duty cap for the cycle by designation (from the roster's settings), or null for no cap. */
+    /**
+     * Duty cap for the cycle by designation (the roster's setting plus any auto-raise from the last
+     * generation), or null for no cap.
+     */
     public static function maxDuties(?string $designation, array $roster): ?int
     {
         $canon = self::capDesignation($designation);
@@ -182,7 +207,7 @@ class DutyService
             return null;
         }
         $cap = (int) ($roster[self::CAP_COLUMNS[$canon]] ?? 0);
-        return $cap > 0 ? $cap : null;
+        return $cap > 0 ? $cap + (int) ($roster[self::RAISE_COLUMNS[$canon]] ?? 0) : null;
     }
 
     /** Teachers for one room / class of the seating allotment. */
@@ -460,6 +485,12 @@ class DutyService
                 throw new HttpException(400, 'BAD_REQUEST', 'No settings to update');
             }
             $sets = implode(', ', array_map(fn ($f) => "{$f} = :{$f}", array_keys($data)));
+            // A changed limit starts again without the previous generation's auto-raise.
+            foreach (self::CAP_COLUMNS as $canon => $col) {
+                if (array_key_exists($col, $data) && (int) $data[$col] !== $roster[$col]) {
+                    $sets .= ', ' . self::RAISE_COLUMNS[$canon] . ' = 0';
+                }
+            }
             $pdo->prepare("UPDATE duty_rosters SET {$sets} WHERE id = :id")->execute($data + ['id' => $roster['id']]);
             return self::rosterById($pdo, $roster['id']);
         });
@@ -609,10 +640,16 @@ class DutyService
             if (!$slots) {
                 throw new HttpException(422, 'NO_EXAMS', 'This exam cycle has no scheduled exams yet');
             }
+            // Every generation starts from the limits in the settings; auto-raise builds up again below.
+            $raised = array_fill_keys(array_keys(self::RAISE_COLUMNS), 0);
+            foreach (self::RAISE_COLUMNS as $col) {
+                $roster[$col] = 0;
+            }
+            $autoRaise = $roster['auto_raise_caps'] === 1;
             $staff = [];
             foreach ($pdo->query('SELECT id, employee_code, department_id, designation FROM staff WHERE is_active = 1')->fetchAll() as $s) {
                 $staff[(int) $s['id']] = ['code' => $s['employee_code'], 'dept' => $s['department_id'] !== null ? (int) $s['department_id'] : null,
-                    'cap' => self::maxDuties($s['designation'], $roster)];
+                    'canon' => self::capDesignation($s['designation']), 'cap' => self::maxDuties($s['designation'], $roster)];
             }
             if (!$staff) {
                 throw new HttpException(422, 'NO_STAFF', 'Add staff in Admin > Duty Staff before generating duties');
@@ -720,23 +757,57 @@ class DutyService
                 }
                 $buckets[] = ['role' => 'RESERVE', 'room' => null, 'need' => max(0, $roster['reserve_per_slot'] - $manualRes)];
 
+                // Free for this slot, leaving the designation limit aside.
+                $freeHere = static function (int $id) use (&$dayCount, $date, $slotId, $roster, $unavailable, $staff, $slotDepts): bool {
+                    return ($dayCount[$id][$date] ?? 0) < $roster['max_per_day']
+                        && !self::isUnavailable($unavailable, $id, $date, $slotId)
+                        && !($roster['exclude_own_department'] && $staff[$id]['dept'] !== null && isset($slotDepts[$staff[$id]['dept']]));
+                };
+
                 foreach ($buckets as $b) {
                     $picked = [];
-                    foreach ($queue as $id) {
-                        if (count($picked) >= $b['need']) {
+                    while (true) {
+                        foreach ($queue as $id) {
+                            if (count($picked) >= $b['need']) {
+                                break;
+                            }
+                            if (isset($taken[$id]) || !$freeHere($id)
+                                || ($staff[$id]['cap'] !== null && ($totalCount[$id] ?? 0) >= $staff[$id]['cap'])) {
+                                continue;
+                            }
+                            $picked[] = $id;
+                            $taken[$id] = true;
+                            $dayCount[$id][$date] = ($dayCount[$id][$date] ?? 0) + 1;
+                            $totalCount[$id] = ($totalCount[$id] ?? 0) + 1;
+                        }
+                        if (!$autoRaise || $b['role'] !== 'INVIGILATOR' || count($picked) >= $b['need']) {
                             break;
                         }
-                        if (isset($taken[$id])
-                            || ($dayCount[$id][$date] ?? 0) >= $roster['max_per_day']
-                            || ($staff[$id]['cap'] !== null && ($totalCount[$id] ?? 0) >= $staff[$id]['cap'])
-                            || self::isUnavailable($unavailable, $id, $date, $slotId)
-                            || ($roster['exclude_own_department'] && $staff[$id]['dept'] !== null && isset($slotDepts[$staff[$id]['dept']]))) {
-                            continue;
+                        // Staff exhausted: raise one designation's limit by one duty - Assistant first,
+                        // then Associate, then Professor - choosing the first one with someone free here.
+                        $blocked = [];
+                        foreach ($queue as $id) {
+                            if (!isset($taken[$id]) && $freeHere($id) && $staff[$id]['cap'] !== null
+                                && ($totalCount[$id] ?? 0) >= $staff[$id]['cap']) {
+                                $blocked[$staff[$id]['canon']] = true;
+                            }
                         }
-                        $picked[] = $id;
-                        $taken[$id] = true;
-                        $dayCount[$id][$date] = ($dayCount[$id][$date] ?? 0) + 1;
-                        $totalCount[$id] = ($totalCount[$id] ?? 0) + 1;
+                        $canon = null;
+                        foreach (array_keys(self::RAISE_COLUMNS) as $c) {
+                            if (isset($blocked[$c])) {
+                                $canon = $c;
+                                break;
+                            }
+                        }
+                        if ($canon === null || $roster[self::CAP_COLUMNS[$canon]] + $raised[$canon] >= 255) {
+                            break; // a higher limit would not help anyone take this
+                        }
+                        $raised[$canon]++;
+                        foreach ($staff as $sid => $st) {
+                            if ($st['canon'] === $canon && $st['cap'] !== null) {
+                                $staff[$sid]['cap']++;
+                            }
+                        }
                     }
                     foreach ($picked as $id) {
                         $insert->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $b['room']['id'] ?? null,
@@ -755,9 +826,30 @@ class DutyService
 
             $pdo->prepare('UPDATE duty_rosters SET generated_at = NOW(), generated_by = :u WHERE id = :id')
                 ->execute(['u' => $userId, 'id' => $roster['id']]);
+            if (self::hasRaiseColumns($pdo)) {
+                $pdo->prepare('UPDATE duty_rosters SET raised_asst = :a, raised_assoc = :b, raised_prof = :c WHERE id = :id')
+                    ->execute(['a' => $raised['Assistant Professor'], 'b' => $raised['Associate Professor'], 'c' => $raised['Professor'], 'id' => $roster['id']]);
+            }
 
-            return ['slots' => count($slots), 'assigned' => $assigned, 'kept_manual' => $keptManual, 'shortfall' => $shortfall, 'short_slots' => $shortSlots];
+            // Limits raised by this generation, for the message.
+            $raisedCaps = [];
+            foreach ($raised as $canon => $n) {
+                if ($n > 0) {
+                    $base = $roster[self::CAP_COLUMNS[$canon]];
+                    $raisedCaps[] = ['designation' => $canon, 'from' => $base, 'to' => $base + $n];
+                }
+            }
+
+            return ['slots' => count($slots), 'assigned' => $assigned, 'kept_manual' => $keptManual, 'shortfall' => $shortfall,
+                'short_slots' => $shortSlots, 'raised_caps' => $raisedCaps];
         });
+    }
+
+    /** True once migration 011 (auto-raise columns) has run. */
+    private static function hasRaiseColumns(PDO $pdo): bool
+    {
+        return (int) $pdo->query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+            AND table_name = 'duty_rosters' AND column_name = 'raised_asst'")->fetchColumn() > 0;
     }
 
     // ---- Manual edits -------------------------------------------------------------------

@@ -185,7 +185,7 @@ class ProgramSheetController
 
         $extras = pdf_extras($user, $request->query);
         $base = [
-            'issuedOn' => date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
             'semester' => null, 'examType' => $q['exam_type'],
         ];
         // One datesheet per department, each listing all its programs/semesters.

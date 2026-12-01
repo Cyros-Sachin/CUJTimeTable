@@ -101,7 +101,7 @@ class DateSheetController
         }
 
         $pdfBinary = PdfService::renderDatesheetPdf([
-            'issuedOn' => date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
             'departmentName' => $program['department_name'], 'programName' => $program['name'], 'semester' => $q['semester'],
             'examType' => $q['exam_type'], 'rows' => $rows,
             'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
@@ -231,7 +231,7 @@ class DateSheetController
         $singleDept = count($groups) === 1 && ($user['role'] === 'DEPT_COORDINATOR' || !empty($q['department_id']));
 
         $pdfBinary = PdfService::renderDatesheetPdf([
-            'issuedOn' => date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'), 'cycleTitle' => $cycle['title'], 'cycleMonthYear' => $cycle['month_year'],
             'title' => 'DATE SHEET FOR ' . mb_strtoupper(long_date($q['date'])),
             'departmentName' => $singleDept ? $groups[0]['departmentName'] : null, 'programName' => null, 'semester' => null,
             'examType' => $q['exam_type'], 'rows' => $rows, 'groups' => $groups,

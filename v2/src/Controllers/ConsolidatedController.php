@@ -22,7 +22,7 @@ class ConsolidatedController
         $f['page'] = (int) ($f['page'] ?? 1);
         $f['page_size'] = (int) ($f['page_size'] ?? 20);
         // PDF extras are not filters; read via pdf_extras() and kept out of audit filter logs.
-        unset($f['serial'], $f['note'], $f['tag']);
+        unset($f['serial'], $f['note'], $f['tag'], $f['issued_on']);
         return $f;
     }
 
@@ -108,7 +108,7 @@ class ConsolidatedController
         $extras = pdf_extras($user, $request->query);
         $pdfBinary = PdfService::renderOverallPdf([
             'cycleTitle' => $rows[0]['cycle_title'], 'cycleMonthYear' => $rows[0]['cycle_month_year'], 'rows' => $rows,
-            'issuedOn' => date('Y-m-d'), 'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'), 'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
         ]);
 
         AuditService::log((int) $user['id'], 'EXPORT_PDF_OVERALL', 'consolidated', null, $filters + ['serial' => $extras['serial']], $request->ip);
@@ -140,15 +140,15 @@ class ConsolidatedController
         }
 
         // One datesheet per department/program/semester, in department order, merged into a single PDF.
+        $extras = pdf_extras($user, $request->query);
         $paramsList = [];
         foreach ($groups as $group) {
             $paramsList[] = [
-                'issuedOn' => date('Y-m-d'), 'cycleTitle' => $group['cycleTitle'], 'cycleMonthYear' => $group['cycleMonthYear'],
+                'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'), 'cycleTitle' => $group['cycleTitle'], 'cycleMonthYear' => $group['cycleMonthYear'],
                 'departmentName' => $group['departmentName'], 'programName' => $group['programName'], 'semester' => $group['semester'],
                 'examType' => $group['examType'], 'rows' => $group['rows'],
             ];
         }
-        $extras = pdf_extras($user, $request->query);
         $pdfBinary = PdfService::renderCombinedDatesheetPdf($paramsList, $extras);
 
         AuditService::log((int) $user['id'], 'EXPORT_ALL_PDF', 'consolidated', null, $filters + ['serial' => $extras['serial']], $request->ip);

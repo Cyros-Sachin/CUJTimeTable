@@ -75,6 +75,13 @@
         </div>
         <div class="col-12">
           <div class="form-check">
+            <input type="checkbox" class="form-check-input" id="set_auto_raise" name="auto_raise_caps" />
+            <label class="form-check-label small" for="set_auto_raise">When staff run out and rooms still need invigilators, raise the limits automatically: Assistant Professor first, then Associate Professor, then Professor (one duty at a time)</label>
+          </div>
+          <div class="small text-muted mt-1" id="raisedCapsNote"></div>
+        </div>
+        <div class="col-12">
+          <div class="form-check">
             <input type="checkbox" class="form-check-input" id="set_own" name="exclude_own_department" />
             <label class="form-check-label small" for="set_own">Don't assign staff to a slot where their own department has a paper</label>
           </div>

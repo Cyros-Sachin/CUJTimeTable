@@ -87,16 +87,22 @@ if (!function_exists('to_roman')) {
 if (!function_exists('pdf_extras')) {
     /**
      * Optional admin-only PDF extras from the query string: a serial number appended to the
-     * reference line and a note printed at the end of the document. Anyone other than the
-     * Exam Cell gets both as null (silently ignored). Blank -> null; overlong input is truncated.
+     * reference line, a note printed at the end of the document, a header word, and the date
+     * printed on the document (issued_on, YYYY-MM-DD; callers fall back to today). Anyone other
+     * than the Exam Cell gets all as null (silently ignored). Blank -> null; overlong input is truncated.
      *
-     * @return array{serial: ?string, note: ?string}
+     * @return array{serial: ?string, note: ?string, tag: ?string, issued_on: ?string}
      */
     function pdf_extras(array $user, array $query): array
     {
-        $out = ['serial' => null, 'note' => null, 'tag' => null];
+        $out = ['serial' => null, 'note' => null, 'tag' => null, 'issued_on' => null];
         if (($user['role'] ?? null) !== 'EXAM_CELL') {
             return $out;
+        }
+        $rawDate = $query['issued_on'] ?? null;
+        if (is_string($rawDate) && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', trim($rawDate), $m)
+            && checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            $out['issued_on'] = trim($rawDate);
         }
         foreach (['serial' => 60, 'note' => 2000, 'tag' => 40] as $key => $max) {
             $raw = $query[$key] ?? null;

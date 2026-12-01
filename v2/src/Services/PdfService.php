@@ -158,7 +158,7 @@ class PdfService
         $html = View::renderPartial('pdf/duty-chart', self::brandingParams() + [
             'cycle' => $overview['cycle'],
             'slots' => $overview['slots'],
-            'issuedOn' => date('Y-m-d'),
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
             'serial' => $extras['serial'] ?? null,
             'note' => $extras['note'] ?? null,
         ]);
@@ -182,7 +182,7 @@ class PdfService
             $mpdf->WriteHTML(View::renderPartial('pdf/duty-letter', $branding + [
                 'cycle' => $overview['cycle'],
                 'person' => $person,
-                'issuedOn' => date('Y-m-d'),
+                'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
                 'serial' => $extras['serial'] ?? null,
                 'note' => $extras['note'] ?? null,
             ]));
