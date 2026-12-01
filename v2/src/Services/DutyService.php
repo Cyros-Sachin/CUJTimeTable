@@ -183,7 +183,10 @@ class DutyService
         return $date . '|' . $slotId;
     }
 
-    /** @return array<string,array> exam slots of the cycle keyed by "date|slotId", in date/time order */
+    /**
+     * @return array<string,array> exam slots of the cycle keyed by "date|slotId", in date/time order.
+     * Regular papers only: re-appear papers are held separately (PMMMNMTT) and get no invigilation duty here.
+     */
     public static function examSlots(int $cycleId, ?PDO $pdo = null): array
     {
         $pdo ??= Db::conn();
@@ -192,7 +195,7 @@ class DutyService
                     COUNT(*) AS paper_count, SUM(e.student_count) AS total_students,
                     GROUP_CONCAT(DISTINCT e.department_id) AS department_ids
              FROM exam_entries e JOIN time_slots t ON t.id = e.time_slot_id
-             WHERE e.exam_cycle_id = :c
+             WHERE e.exam_cycle_id = :c AND e.exam_type = \'REGULAR\'
              GROUP BY e.exam_date, e.time_slot_id, t.label, t.start_time, t.end_time
              ORDER BY e.exam_date, t.start_time'
         );
