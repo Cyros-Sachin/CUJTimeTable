@@ -127,6 +127,7 @@ async function pickStaffForSlot(slot, title, role = 'INVIGILATOR') {
       { text: `${c.duties} dut${c.duties === 1 ? 'y' : 'ies'}`, cls: 'chip-neutral' },
       ...c.flags.map((f) => ({ text: f, cls: 'chip-reappear' })),
       ...(role === 'RESERVE' && c.can_reserve === false ? [{ text: 'Not for reserve (Asst./Assoc. only)', cls: 'chip-reappear' }] : []),
+      ...(role === 'RESERVE' && c.reserve_limit_reached ? [{ text: `Already ${c.reserve_duties} reserve duty`, cls: 'chip-reappear' }] : []),
     ],
   }));
   return pick({ title, items, emptyText: 'No active staff. Add staff in Admin > Duty Staff.' });
@@ -429,6 +430,7 @@ function renderHeader() {
   f.students_per_invigilator.value = r.students_per_invigilator;
   f.min_per_slot.value = r.min_per_slot;
   f.reserve_per_slot.value = r.reserve_per_slot;
+  f.max_reserve_per_person.value = r.max_reserve_per_person ?? 1;
   f.max_per_day.value = r.max_per_day;
   f.max_duties_asst.value = r.max_duties_asst;
   f.max_duties_assoc.value = r.max_duties_assoc;
@@ -982,6 +984,7 @@ async function saveSettings(e) {
     students_per_invigilator: Number(f.students_per_invigilator.value),
     min_per_slot: Number(f.min_per_slot.value),
     reserve_per_slot: Number(f.reserve_per_slot.value),
+    max_reserve_per_person: Number(f.max_reserve_per_person.value),
     max_per_day: Number(f.max_per_day.value),
     max_duties_asst: Number(f.max_duties_asst.value),
     max_duties_assoc: Number(f.max_duties_assoc.value),

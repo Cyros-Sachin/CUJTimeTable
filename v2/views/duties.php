@@ -53,6 +53,11 @@
           <div class="invalid-text" data-error-for="reserve_per_slot"></div>
         </div>
         <div class="col-6">
+          <label class="form-label small" for="set_reserve_limit">Reserve duties per person, whole exam <span class="text-muted">(0 = no limit)</span></label>
+          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve_limit" name="max_reserve_per_person" />
+          <div class="invalid-text" data-error-for="max_reserve_per_person"></div>
+        </div>
+        <div class="col-6">
           <label class="form-label small" for="set_day">Max duties per day</label>
           <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_day" name="max_per_day" />
           <div class="invalid-text" data-error-for="max_per_day"></div>

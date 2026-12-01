@@ -86,6 +86,7 @@ class DutyService
         'students_per_invigilator' => ['int', 'min:1', 'max:1000'],
         'min_per_slot' => ['int', 'min:0', 'max:500'],
         'reserve_per_slot' => ['int', 'min:0', 'max:100'],
+        'max_reserve_per_person' => ['int', 'min:0', 'max:100'],
         'max_per_day' => ['int', 'min:1', 'max:10'],
         'max_duties_asst' => ['int', 'min:0', 'max:100'],
         'max_duties_assoc' => ['int', 'min:0', 'max:100'],
@@ -177,6 +178,7 @@ class DutyService
         // Columns from migration 011 (defaults until it has run).
         $r['auto_raise_caps'] = (int) ($r['auto_raise_caps'] ?? 1);
         $r['reserve_asst_assoc_only'] = (int) ($r['reserve_asst_assoc_only'] ?? 1); // migration 014
+        $r['max_reserve_per_person'] = (int) ($r['max_reserve_per_person'] ?? 1);   // migration 015 (0 = no limit)
         foreach (self::RAISE_COLUMNS as $col) {
             $r[$col] = (int) ($r[$col] ?? 0);
         }
@@ -923,6 +925,8 @@ class DutyService
             $manual = [];
             $dayCount = [];
             $totalCount = [];
+            $reserveCount = []; // reserve duties per person in this cycle (limit: max_reserve_per_person)
+            $reserveLimit = $roster['max_reserve_per_person'];
             foreach (self::assignments($pdo, $roster['id']) as $a) {
                 $k = self::key($a['exam_date'], $a['time_slot_id']);
                 if (!isset($slots[$k])) {
@@ -932,6 +936,9 @@ class DutyService
                 $manual[$k][] = $a;
                 $dayCount[$a['staff_id']][$a['exam_date']] = ($dayCount[$a['staff_id']][$a['exam_date']] ?? 0) + 1;
                 $totalCount[$a['staff_id']] = ($totalCount[$a['staff_id']] ?? 0) + 1;
+                if ($a['role'] === 'RESERVE') {
+                    $reserveCount[$a['staff_id']] = ($reserveCount[$a['staff_id']] ?? 0) + 1;
+                }
             }
             $keptManual = array_sum(array_map('count', $manual));
 
@@ -1040,7 +1047,8 @@ class DutyService
                                 break;
                             }
                             if (isset($taken[$id]) || !$freeHere($id)
-                                || ($b['role'] === 'RESERVE' && !$staff[$id]['reserve'])
+                                || ($b['role'] === 'RESERVE' && (!$staff[$id]['reserve']
+                                    || ($reserveLimit > 0 && ($reserveCount[$id] ?? 0) >= $reserveLimit)))
                                 || ($staff[$id]['cap'] !== null && ($totalCount[$id] ?? 0) >= $staff[$id]['cap'])) {
                                 continue;
                             }
@@ -1079,6 +1087,9 @@ class DutyService
                         }
                     }
                     foreach ($picked as $id) {
+                        if ($b['role'] === 'RESERVE') {
+                            $reserveCount[$id] = ($reserveCount[$id] ?? 0) + 1;
+                        }
                         $insert->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $b['room']['id'] ?? null,
                             'centre' => $b['centre'] ?? null, 'staff' => $id, 'role' => $b['role'], 'u' => $userId]);
                     }
@@ -1175,6 +1186,14 @@ class DutyService
         $warnings = [];
         if ($role === 'RESERVE' && !self::canBeReserve($staff['designation'] ?? null, $roster)) {
             $warnings[] = "{$staff['name']} is " . ($staff['designation'] ?: 'not an Assistant / Associate Professor') . '; reserves are kept to Assistant and Associate Professors';
+        }
+        if ($role === 'RESERVE' && $roster['max_reserve_per_person'] > 0) {
+            $stmt = $pdo->prepare("SELECT COUNT(*) FROM duty_assignments WHERE roster_id = :r AND staff_id = :s AND role = 'RESERVE'" . $ignore);
+            $stmt->execute(['r' => $roster['id'], 's' => $staff['id']]);
+            $haveReserve = (int) $stmt->fetchColumn();
+            if ($haveReserve >= $roster['max_reserve_per_person']) {
+                $warnings[] = "{$staff['name']} already has {$haveReserve} reserve duty(ies) this exam (limit {$roster['max_reserve_per_person']} per person)";
+            }
         }
         if (count($sameDay) >= $roster['max_per_day']) {
             $warnings[] = "{$staff['name']} already has " . count($sameDay) . " duty(ies) on " . ddmmyyyy($slot['exam_date']) . " (daily limit {$roster['max_per_day']})";
@@ -1309,14 +1328,18 @@ class DutyService
         $slot = self::slotOrFail($cycleId, $date, $slotId, $pdo);
         $unavailable = self::unavailabilityMap($pdo, $date, $date);
 
-        $stmt = $pdo->prepare('SELECT staff_id, exam_date, time_slot_id FROM duty_assignments WHERE roster_id = :r');
+        $stmt = $pdo->prepare('SELECT staff_id, exam_date, time_slot_id, role FROM duty_assignments WHERE roster_id = :r');
         $stmt->execute(['r' => $roster['id']]);
         $total = [];
+        $reserves = [];
         $sameDay = [];
         $inSlot = [];
         foreach ($stmt->fetchAll() as $a) {
             $sid = (int) $a['staff_id'];
             $total[$sid] = ($total[$sid] ?? 0) + 1;
+            if ($a['role'] === 'RESERVE') {
+                $reserves[$sid] = ($reserves[$sid] ?? 0) + 1;
+            }
             if ($a['exam_date'] === $date) {
                 $sameDay[$sid] = ($sameDay[$sid] ?? 0) + 1;
                 if ((int) $a['time_slot_id'] === $slotId) {
@@ -1358,6 +1381,8 @@ class DutyService
                 'designation' => $s['designation'], 'department_name' => $s['department_name'],
                 'duties' => $total[$sid] ?? 0, 'flags' => $flags,
                 'can_reserve' => self::canBeReserve($s['designation'], $roster),
+                'reserve_duties' => $reserves[$sid] ?? 0,
+                'reserve_limit_reached' => $roster['max_reserve_per_person'] > 0 && ($reserves[$sid] ?? 0) >= $roster['max_reserve_per_person'],
                 'blocked' => isset($inSlot[$sid]) || isset($excluded[$sid]), 'eligible' => !$flags,
             ];
         }
