@@ -115,7 +115,7 @@ function pick({ title, items, emptyText = 'Nothing to choose from.' }) {
   });
 }
 
-async function pickStaffForSlot(slot, title) {
+async function pickStaffForSlot(slot, title, role = 'INVIGILATOR') {
   const res = await apiGet(`/duties/candidates${buildQuery({ cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id })}`);
   const items = res.data.map((c) => ({
     value: c.staff_id,
@@ -126,6 +126,7 @@ async function pickStaffForSlot(slot, title) {
     badges: [
       { text: `${c.duties} dut${c.duties === 1 ? 'y' : 'ies'}`, cls: 'chip-neutral' },
       ...c.flags.map((f) => ({ text: f, cls: 'chip-reappear' })),
+      ...(role === 'RESERVE' && c.can_reserve === false ? [{ text: 'Not for reserve (Asst./Assoc. only)', cls: 'chip-reappear' }] : []),
     ],
   }));
   return pick({ title, items, emptyText: 'No active staff. Add staff in Admin > Duty Staff.' });
@@ -135,7 +136,7 @@ async function pickStaffForSlot(slot, title) {
 
 async function addToSlot(slot, role, room = null, centre = null) {
   const where = room ? ` · ${room.room}` : (centre ? ` · ${centre}` : '');
-  const staffId = await pickStaffForSlot(slot, `Add ${roleLabel(role).toLowerCase()} · ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}${where}`);
+  const staffId = await pickStaffForSlot(slot, `Add ${roleLabel(role).toLowerCase()} · ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}${where}`, role);
   if (!staffId) return;
   await withConflictConfirm(
     (force) => apiSend('POST', '/duties/assignments', {
@@ -303,7 +304,7 @@ async function uploadSeating(file) {
 }
 
 async function replaceDuty(slot, a) {
-  const staffId = await pickStaffForSlot(slot, `Replace ${a.name} · ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}`);
+  const staffId = await pickStaffForSlot(slot, `Replace ${a.name} · ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}`, a.role);
   if (!staffId) return;
   await withConflictConfirm((force) => apiSend('PUT', `/duties/assignments/${a.id}`, { staff_id: staffId, force }), 'Duty reassigned');
 }
@@ -437,6 +438,7 @@ function renderHeader() {
   f.per_room_large.value = r.per_room_large;
   f.exclude_own_department.checked = !!r.exclude_own_department;
   f.auto_raise_caps.checked = r.auto_raise_caps === undefined ? true : !!r.auto_raise_caps;
+  f.reserve_asst_assoc_only.checked = r.reserve_asst_assoc_only === undefined ? true : !!r.reserve_asst_assoc_only;
   const raised = [['Assistant Professor', r.max_duties_asst, r.raised_asst], ['Associate Professor', r.max_duties_assoc, r.raised_assoc], ['Professor', r.max_duties_prof, r.raised_prof]]
     .filter(([, base, up]) => base > 0 && up > 0).map(([d, base, up]) => `${d} ${base} → ${base + up}`);
   $('raisedCapsNote').textContent = raised.length ? `Raised by the last generation: ${raised.join(', ')}` : '';
@@ -989,6 +991,7 @@ async function saveSettings(e) {
     per_room_large: Number(f.per_room_large.value),
     exclude_own_department: f.exclude_own_department.checked,
     auto_raise_caps: f.auto_raise_caps.checked,
+    reserve_asst_assoc_only: f.reserve_asst_assoc_only.checked,
   };
   try {
     await apiSend('PUT', '/duties/settings', body);

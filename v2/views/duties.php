@@ -82,6 +82,12 @@
         </div>
         <div class="col-12">
           <div class="form-check">
+            <input type="checkbox" class="form-check-input" id="set_reserve_desig" name="reserve_asst_assoc_only" />
+            <label class="form-check-label small" for="set_reserve_desig">Reserves only from Assistant and Associate Professors (no Professors as reserves)</label>
+          </div>
+        </div>
+        <div class="col-12">
+          <div class="form-check">
             <input type="checkbox" class="form-check-input" id="set_own" name="exclude_own_department" />
             <label class="form-check-label small" for="set_own">Don't assign staff to a slot where their own department has a paper</label>
           </div>

@@ -91,6 +91,7 @@ class DutyService
         'max_duties_assoc' => ['int', 'min:0', 'max:100'],
         'max_duties_prof' => ['int', 'min:0', 'max:100'],
         'auto_raise_caps' => ['bool'],
+        'reserve_asst_assoc_only' => ['bool'],
         'room_threshold' => ['int', 'min:1', 'max:1000'],
         'per_room_small' => ['int', 'min:1', 'max:10'],
         'per_room_large' => ['int', 'min:1', 'max:10'],
@@ -116,6 +117,16 @@ class DutyService
         'Associate Professor' => 'raised_assoc',
         'Professor' => 'raised_prof',
     ];
+
+    /** Designations that may be reserves when reserve_asst_assoc_only is on. */
+    public const RESERVE_DESIGNATIONS = ['Assistant Professor', 'Associate Professor'];
+
+    /** False when the roster keeps reserves to Assistant / Associate Professors and this person is neither. */
+    public static function canBeReserve(?string $designation, array $roster): bool
+    {
+        return !($roster['reserve_asst_assoc_only'] ?? 1)
+            || in_array(self::capDesignation($designation), self::RESERVE_DESIGNATIONS, true);
+    }
 
     public const ROOM_NAME_MAX = 60;
     public const ROOM_STUDENTS_MAX = 1000;
@@ -165,6 +176,7 @@ class DutyService
         $r['superintendent_staff_id'] = isset($r['superintendent_staff_id']) ? (int) $r['superintendent_staff_id'] : null; // migration 013
         // Columns from migration 011 (defaults until it has run).
         $r['auto_raise_caps'] = (int) ($r['auto_raise_caps'] ?? 1);
+        $r['reserve_asst_assoc_only'] = (int) ($r['reserve_asst_assoc_only'] ?? 1); // migration 014
         foreach (self::RAISE_COLUMNS as $col) {
             $r[$col] = (int) ($r[$col] ?? 0);
         }
@@ -870,7 +882,8 @@ class DutyService
             $staff = [];
             foreach ($pdo->query('SELECT id, employee_code, department_id, designation FROM staff WHERE is_active = 1')->fetchAll() as $s) {
                 $staff[(int) $s['id']] = ['code' => $s['employee_code'], 'dept' => $s['department_id'] !== null ? (int) $s['department_id'] : null,
-                    'canon' => self::capDesignation($s['designation']), 'cap' => self::maxDuties($s['designation'], $roster)];
+                    'canon' => self::capDesignation($s['designation']), 'cap' => self::maxDuties($s['designation'], $roster),
+                    'reserve' => self::canBeReserve($s['designation'], $roster)];
             }
             if (!$staff) {
                 throw new HttpException(422, 'NO_STAFF', 'Add staff in Admin > Duty Staff before generating duties');
@@ -1027,6 +1040,7 @@ class DutyService
                                 break;
                             }
                             if (isset($taken[$id]) || !$freeHere($id)
+                                || ($b['role'] === 'RESERVE' && !$staff[$id]['reserve'])
                                 || ($staff[$id]['cap'] !== null && ($totalCount[$id] ?? 0) >= $staff[$id]['cap'])) {
                                 continue;
                             }
@@ -1141,7 +1155,7 @@ class DutyService
      *
      * @return string[]
      */
-    private static function check(PDO $pdo, array $roster, array $staff, array $slot, array $ignoreIds = []): array
+    private static function check(PDO $pdo, array $roster, array $staff, array $slot, array $ignoreIds = [], ?string $role = null): array
     {
         if (!(int) $staff['is_active']) {
             throw new HttpException(409, 'DUTY_BLOCKED', "{$staff['name']} is inactive");
@@ -1159,6 +1173,9 @@ class DutyService
         }
 
         $warnings = [];
+        if ($role === 'RESERVE' && !self::canBeReserve($staff['designation'] ?? null, $roster)) {
+            $warnings[] = "{$staff['name']} is " . ($staff['designation'] ?: 'not an Assistant / Associate Professor') . '; reserves are kept to Assistant and Associate Professors';
+        }
         if (count($sameDay) >= $roster['max_per_day']) {
             $warnings[] = "{$staff['name']} already has " . count($sameDay) . " duty(ies) on " . ddmmyyyy($slot['exam_date']) . " (daily limit {$roster['max_per_day']})";
         }
@@ -1217,7 +1234,7 @@ class DutyService
                 }
             }
             $staff = self::staffOrFail($pdo, $staffId);
-            self::confirmWarnings(self::check($pdo, $roster, $staff, $slot), $force);
+            self::confirmWarnings(self::check($pdo, $roster, $staff, $slot, [], $role), $force);
             $pdo->prepare(
                 'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, centre, staff_id, role, is_manual, created_by)
                  VALUES (:r, :d, :s, :room, :centre, :staff, :role, 1, :u)'
@@ -1238,7 +1255,7 @@ class DutyService
             if ((int) $staff['id'] === $a['staff_id']) {
                 throw new HttpException(422, 'VALIDATION', 'Pick a different staff member');
             }
-            self::confirmWarnings(self::check($pdo, $roster, $staff, $slot, [$id]), $force);
+            self::confirmWarnings(self::check($pdo, $roster, $staff, $slot, [$id], $a['role']), $force);
             $pdo->prepare('UPDATE duty_assignments SET staff_id = :s, is_manual = 1 WHERE id = :id')->execute(['s' => $staffId, 'id' => $id]);
             return ['old_staff_id' => $a['staff_id'], 'new_staff_id' => $staffId, 'exam_date' => $a['exam_date'], 'time_slot_id' => $a['time_slot_id']];
         });
@@ -1263,8 +1280,8 @@ class DutyService
             $staffA = self::staffOrFail($pdo, $a['staff_id']);
             $staffB = self::staffOrFail($pdo, $b['staff_id']);
             $warnings = array_merge(
-                self::check($pdo, $roster, $staffB, $slotA, [$aId, $bId]),
-                self::check($pdo, $roster, $staffA, $slotB, [$aId, $bId]),
+                self::check($pdo, $roster, $staffB, $slotA, [$aId, $bId], $a['role']),
+                self::check($pdo, $roster, $staffA, $slotB, [$aId, $bId], $b['role']),
             );
             self::confirmWarnings($warnings, $force);
             $upd = $pdo->prepare('UPDATE duty_assignments SET staff_id = :s, is_manual = 1 WHERE id = :id');
@@ -1340,6 +1357,7 @@ class DutyService
                 'staff_id' => $sid, 'employee_code' => $s['employee_code'], 'name' => $s['name'],
                 'designation' => $s['designation'], 'department_name' => $s['department_name'],
                 'duties' => $total[$sid] ?? 0, 'flags' => $flags,
+                'can_reserve' => self::canBeReserve($s['designation'], $roster),
                 'blocked' => isset($inSlot[$sid]) || isset($excluded[$sid]), 'eligible' => !$flags,
             ];
         }

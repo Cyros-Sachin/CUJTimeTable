@@ -148,7 +148,7 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
           <?php if (!empty($d['courses'])): ?>
             <?= implode('<br />', array_map(static fn ($c) => pdf_text($c['name']), $d['courses'])) ?>
           <?php elseif ($d['role'] === 'RESERVE'): ?>
-            <span class="muted">As directed by the Centre Superintendent</span>
+            Reserve
           <?php else: ?>
             <span class="muted">As per the seating plan of the room</span>
           <?php endif; ?>
