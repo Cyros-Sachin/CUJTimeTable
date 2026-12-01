@@ -69,7 +69,26 @@ class DutyLetterMailService
     }
 
     /** Emails one staff member their letter and logs the attempt. Returns their new letter_email status. */
-    public static function send(array $overview, int $staffId, array $extras, int $userId): array
+    /**
+     * Turns the dialog's CC text ("a@x.in, b@y.in") into a list of addresses.
+     * @return list<string>
+     */
+    public static function parseCc(mixed $raw): array
+    {
+        $list = array_values(array_unique(array_filter(array_map('trim', preg_split('/[\s,;]+/', (string) ($raw ?? '')) ?: []))));
+        foreach ($list as $addr) {
+            if (!filter_var($addr, FILTER_VALIDATE_EMAIL)) {
+                throw new HttpException(422, 'VALIDATION', "CC address \"{$addr}\" is not a valid email", ['cc' => 'Invalid email address']);
+            }
+        }
+        if (count($list) > 5) {
+            throw new HttpException(422, 'VALIDATION', 'At most 5 CC addresses', ['cc' => 'At most 5 addresses']);
+        }
+        return $list;
+    }
+
+    /** @param list<string> $cc copied on the email (e.g. Superintendent, HoD) */
+    public static function send(array $overview, int $staffId, array $extras, int $userId, array $cc = []): array
     {
         if ($overview['roster']['status'] !== 'PUBLISHED') {
             throw new HttpException(409, 'ROSTER_NOT_PUBLISHED', 'Publish the duty roster before emailing letters');
@@ -97,7 +116,7 @@ class DutyLetterMailService
         $file = 'Duty_Letter_' . preg_replace('/[^a-z0-9]+/i', '_', $person['employee_code']) . '.pdf';
         $result = Mailer::send($email, $msg['subject'], $msg['text'], $msg['html'], [
             ['name' => $file, 'type' => 'application/pdf', 'content' => $pdf],
-        ]);
+        ], array_values(array_filter($cc, static fn ($a) => strcasecmp($a, $email) !== 0)));
 
         Db::conn()->prepare(
             'INSERT INTO duty_letter_emails (roster_id, staff_id, email, status, error, duties_hash, duty_count, sent_by)

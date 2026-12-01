@@ -766,6 +766,10 @@ function openEmailDialog(single = null) {
   note.value = saved.note || '';
   const issuedOn = el('input', { type: 'date', class: 'form-control form-control-sm' });
   issuedOn.value = todayIso();
+  const cc = el('input', { type: 'text', class: 'form-control form-control-sm', maxlength: '400', placeholder: 'Optional, e.g. superintendent@cujammu.ac.in, coe@cujammu.ac.in' });
+  cc.value = saved.cc || '';
+  const ccList = () => [...new Set(cc.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))];
+  const ccInvalid = () => ccList().filter((x) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
 
   const radios = single ? null : [
     ['pending', `Only those not sent yet, failed, or whose duties changed (${pending.length})`, pending],
@@ -800,6 +804,12 @@ function openEmailDialog(single = null) {
       el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Date on the letter (blank = today)'), issuedOn]),
       el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Serial Number'), serial]),
       el('div', { class: 'mb-3' }, [el('label', { class: 'form-label small mb-1' }, 'Note'), note]),
+      el('div', { class: 'mb-3' }, [
+        el('label', { class: 'form-label small mb-1' }, 'CC (optional)'), cc,
+        el('div', { class: 'form-text' }, single
+          ? 'Up to 5 addresses, separated by commas. They get a copy of this letter.'
+          : 'Up to 5 addresses, separated by commas. They get a copy of every letter sent (one email per person).'),
+      ]),
       progressWrap,
     ]),
     el('div', { class: 'modal-footer' }, [stopBtn, closeBtn, sendBtn]),
@@ -826,7 +836,15 @@ function openEmailDialog(single = null) {
       toast('Nobody to send to');
       return;
     }
-    try { sessionStorage.setItem('pdfOptions', JSON.stringify({ ...saved, serial: serial.value.trim(), note: note.value.trim() })); } catch { /* not remembered */ }
+    const bad = ccInvalid();
+    if (bad.length || ccList().length > 5) {
+      cc.classList.add('is-invalid');
+      toast(bad.length ? `Not a valid CC address: ${bad.join(', ')}` : 'At most 5 CC addresses');
+      return;
+    }
+    cc.classList.remove('is-invalid');
+    if (!single && ccList().length && !window.confirm(`${ccList().join(', ')} will receive a copy of all ${targets.length} letters (${targets.length} emails). Continue?`)) return;
+    try { sessionStorage.setItem('pdfOptions', JSON.stringify({ ...saved, serial: serial.value.trim(), note: note.value.trim(), cc: cc.value.trim() })); } catch { /* not remembered */ }
     sendBtn.disabled = true;
     stopBtn.classList.remove('d-none');
     progressWrap.classList.remove('d-none');
@@ -840,7 +858,7 @@ function openEmailDialog(single = null) {
       text.textContent = `Sending ${i + 1} of ${targets.length}: ${l.name}…`;
       try {
         const res = await apiSend('POST', '/duties/letters/email', {
-          cycle_id: cycleId, staff_id: l.staff_id, serial: serial.value.trim(), note: note.value.trim(), issued_on: issuedOn.value || todayIso(),
+          cycle_id: cycleId, staff_id: l.staff_id, serial: serial.value.trim(), note: note.value.trim(), issued_on: issuedOn.value || todayIso(), cc: ccList().join(','),
         });
         l.letter_email = res.data;
         sentAny = true;
@@ -849,7 +867,7 @@ function openEmailDialog(single = null) {
       } catch (err) {
         failed += 1;
         failures.appendChild(el('li', {}, `${l.name}: ${err instanceof ApiError ? err.message : 'failed'}`));
-        if (err instanceof ApiError && ['MAIL_NOT_CONFIGURED', 'ROSTER_NOT_PUBLISHED'].includes(err.code)) break;
+        if (err instanceof ApiError && ['MAIL_NOT_CONFIGURED', 'ROSTER_NOT_PUBLISHED', 'VALIDATION'].includes(err.code)) break;
       }
       bar.style.width = `${Math.round(((i + 1) / targets.length) * 100)}%`;
     }

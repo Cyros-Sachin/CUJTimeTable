@@ -19,15 +19,16 @@ class Mailer
 
     /**
      * @param array<int,array{name:string,type:string,content:string}> $attachments
+     * @param list<string> $cc extra recipients shown in the Cc header
      * @return array{sent:bool,error:?string}
      */
-    public static function send(string $to, string $subject, string $text, string $html, array $attachments = []): array
+    public static function send(string $to, string $subject, string $text, string $html, array $attachments = [], array $cc = []): array
     {
         if (!self::configured()) {
             return ['sent' => false, 'error' => 'Email is not configured (SMTP_HOST is empty)'];
         }
         try {
-            self::deliver($to, $subject, $text, $html, $attachments);
+            self::deliver($to, $subject, $text, $html, $attachments, $cc);
             return ['sent' => true, 'error' => null];
         } catch (\Throwable $e) {
             error_log('[mailer] ' . $e->getMessage());
@@ -35,7 +36,7 @@ class Mailer
         }
     }
 
-    private static function deliver(string $to, string $subject, string $text, string $html, array $attachments = []): void
+    private static function deliver(string $to, string $subject, string $text, string $html, array $attachments = [], array $cc = []): void
     {
         $host = (string) getenv('SMTP_HOST');
         $port = (int) (getenv('SMTP_PORT') ?: 587);
@@ -70,6 +71,9 @@ class Mailer
             }
             self::command($fp, "MAIL FROM:<{$fromAddr}>", [250]);
             self::command($fp, "RCPT TO:<{$to}>", [250, 251]);
+            foreach ($cc as $addr) {
+                self::command($fp, "RCPT TO:<{$addr}>", [250, 251]);
+            }
             self::command($fp, 'DATA', [354]);
 
             $boundary = 'b' . bin2hex(random_bytes(8));
@@ -77,6 +81,7 @@ class Mailer
                 'Date: ' . date('r'),
                 'From: ' . $from,
                 'To: <' . $to . '>',
+                ...($cc ? ['Cc: ' . implode(', ', array_map(static fn ($a) => '<' . $a . '>', $cc))] : []),
                 'Subject: =?UTF-8?B?' . base64_encode($subject) . '?=',
                 'Message-ID: <' . bin2hex(random_bytes(8)) . '@cuj.local>',
                 'MIME-Version: 1.0',

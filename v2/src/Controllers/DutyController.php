@@ -69,9 +69,10 @@ class DutyController
         $overview = self::overviewWithDuties($request);
         $data = Validator::validate($request->all(), ['staff_id' => ['required', 'int', 'min:1']]);
         $extras = pdf_extras($user, $request->all()); // optional serial / note, same rules as the PDF downloads
-        $status = DutyLetterMailService::send($overview, $data['staff_id'], $extras, (int) $user['id']);
+        $cc = DutyLetterMailService::parseCc($request->all()['cc'] ?? '');
+        $status = DutyLetterMailService::send($overview, $data['staff_id'], $extras, (int) $user['id'], $cc);
         self::audit($user, 'DUTY_EMAIL_LETTER', (string) $overview['roster']['id'],
-            ['staff_id' => $data['staff_id'], 'status' => $status['status'], 'error' => $status['error']], $request);
+            ['staff_id' => $data['staff_id'], 'status' => $status['status'], 'error' => $status['error'], 'cc' => $cc], $request);
         Response::json($status);
     }
 
