@@ -44,8 +44,28 @@ class PdfService
     }
 
     /** @param array<string,int> $margins optional overrides, e.g. ['margin_left' => 8] */
+    /** Marker a template can put between pages so writeChunked() feeds mPDF one page at a time. */
+    private const CHUNK = '<!--PDF-CHUNK-->';
+
+    /**
+     * Write long HTML in pieces: mPDF rejects one WriteHTML() call larger than pcre.backtrack_limit
+     * (1 MB by default). The <style> in the first piece stays in force for the rest.
+     */
+    private static function writeChunked(Mpdf $mpdf, string $html): void
+    {
+        foreach (explode(self::CHUNK, $html) as $chunk) {
+            if (trim($chunk) !== '') {
+                $mpdf->WriteHTML($chunk);
+            }
+        }
+    }
+
     private static function newMpdf(string $format, array $margins = []): Mpdf
     {
+        // Large rosters make large HTML; give mPDF's regexes room (default is 1,000,000).
+        if ((int) ini_get('pcre.backtrack_limit') < 10000000) {
+            ini_set('pcre.backtrack_limit', '10000000');
+        }
         $defaults = (new ConfigVariables())->getDefaults();
         $fontDirs = $defaults['fontDir'];
         $fontDefaults = (new FontVariables())->getDefaults();
@@ -187,7 +207,7 @@ class PdfService
         $mpdf = self::newMpdf('A4-L', ['margin_left' => 7, 'margin_right' => 7, 'margin_top' => 7, 'margin_bottom' => 10, 'margin_footer' => 4]);
         self::draftWatermark($mpdf, $overview['roster']);
         $mpdf->SetHTMLFooter('<div style="text-align:center;font-size:7.5pt;">Invigilator Attendance Sheet &middot; ' . e($overview['cycle']['title'] . ' - ' . $overview['cycle']['month_year']) . ' &middot; Page {PAGENO} of {nbpg}</div>');
-        $mpdf->WriteHTML($html);
+        self::writeChunked($mpdf, $html);
         return $mpdf->Output('', 'S');
     }
 

@@ -100,7 +100,7 @@ $person = static fn (array $a): string => '<b>' . pdf_text($a['name']) . '</b><b
     $s = $pg['s'];
     $sn = 0;
     $totStudents = array_sum(array_column($pg['rooms'], 'students')); ?>
-  <?php if ($pi > 0): ?><pagebreak /><?php endif; ?>
+  <?php if ($pi > 0): ?><!--PDF-CHUNK--><pagebreak /><?php endif; ?>
   <table class="letterhead">
     <tr>
       <td style="width:10%; text-align:left; vertical-align:middle;"><?php if ($logoDataUri): ?><img src="<?= e($logoDataUri) ?>" style="height:30px" /><?php endif; ?></td>
