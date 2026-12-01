@@ -96,8 +96,8 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
         <td><?= e(ddmmyyyy($d['exam_date'])) ?></td>
         <td><?= e($d['weekday']) ?></td>
         <td><?= e($d['time_slot_label']) ?></td>
-        <td><?= $d['room'] ? pdf_text($d['room']) : '&ndash;' ?></td>
-        <td><?= $d['role'] === 'RESERVE' ? 'Reserve Invigilator' : 'Invigilator' ?></td>
+        <td><?= \App\Services\DutyService::dutyPlace($d) !== null ? pdf_text(\App\Services\DutyService::dutyPlace($d)) : '&ndash;' ?></td>
+        <td><?= e(\App\Services\DutyService::roleLabel($d['role'])) ?></td>
       </tr>
       <tr class="duty-course">
         <td class="lbl">Course Code<br />&amp; Name</td>
@@ -107,6 +107,8 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
             <?= implode('<br />', array_map(static fn ($c) => pdf_text($c['name']), $d['courses'])) ?>
           <?php elseif ($d['role'] === 'RESERVE'): ?>
             <span class="muted">As directed by the Centre Superintendent</span>
+          <?php elseif ($d['role'] === 'DEPUTY'): ?>
+            <span class="muted">Supervision of all rooms of the centre, as directed by the Centre Superintendent</span>
           <?php else: ?>
             <span class="muted">As per the seating plan of the room</span>
           <?php endif; ?>
@@ -120,6 +122,7 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
   <ol class="instructions">
     <li>Duties can be exchanged only with the prior approval of the Examination Branch.</li>
     <li>Reserve invigilators must report at the scheduled time and remain available for the whole session.</li>
+    <li>Deputy Superintendents must report 45 minutes before the session and supervise the conduct of the examination at their centre.</li>
     <li>If you cannot perform a duty, inform the Examination Branch in writing well in advance.</li>
   </ol>
 

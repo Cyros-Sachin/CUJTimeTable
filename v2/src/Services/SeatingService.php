@@ -25,6 +25,8 @@ class SeatingService
     public const HEADERS = ['Date', 'Session', 'Room / Class', 'Students'];
     /** Optional 5th column: papers written in the room, printed on the duty letters. */
     public const COURSES_HEADER = 'Course Codes';
+    /** Optional 6th column: the examination centre (building) of the room; blank = first word of the room name. */
+    public const CENTRE_HEADER = 'Centre';
     private const MAX_ROWS = 5000;
     private const MAX_SIZE = 5 * 1024 * 1024;
 
@@ -53,7 +55,7 @@ class SeatingService
         $wb->getDefaultStyle()->getFont()->setName('Arial')->setSize(10);
         $sheet = $wb->getActiveSheet();
         $sheet->setTitle('Seating');
-        self::header($sheet, [...self::HEADERS, self::COURSES_HEADER], [14, 18, 28, 12, 40]);
+        self::header($sheet, [...self::HEADERS, self::COURSES_HEADER, self::CENTRE_HEADER], [14, 18, 28, 12, 40, 16]);
         $sheet->getStyle('A2:A' . (self::MAX_ROWS + 1))->getNumberFormat()->setFormatCode('@');
 
         $r = 2;
@@ -63,6 +65,7 @@ class SeatingService
             $sheet->setCellValueExplicit("C{$r}", $row['room'], DataType::TYPE_STRING);
             $sheet->setCellValue("D{$r}", (int) $row['students']);
             $sheet->setCellValueExplicit("E{$r}", (string) $row['course_codes'], DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("F{$r}", DutyService::centreOf($row['room'], $row['centre']), DataType::TYPE_STRING);
             $r++;
         }
 
@@ -112,6 +115,7 @@ class SeatingService
             'Room / Class: room or class name as it should appear on the duty chart, up to ' . DutyService::ROOM_NAME_MAX . ' characters, unique within a session.',
             'Students: number of students seated in that room for that session (1-' . DutyService::ROOM_STUDENTS_MAX . ').',
             'Course Codes (optional): the papers written in that room, comma separated, e.g. "BVOB3G004T, UCSE0O001T". They must be papers of that date and session; the duty letters print their code and name.',
+            'Centre (optional): the examination centre / building of the room, e.g. DDE, Aryabhatta. Blank = the first word of the room name ("DDE Room No. 02" -> DDE). Each centre in a session gets ' . $roster['deputy_per_centre'] . ' Deputy Superintendent(s) and ' . $roster['reserve_per_slot'] . ' reserve(s) (change in Rotation settings).',
             "Teachers per room: up to {$roster['room_threshold']} students -> {$roster['per_room_small']}, more than {$roster['room_threshold']} -> {$roster['per_room_large']} (change in Rotation settings).",
             'Uploading replaces the seating of every date + session in the file. Sessions not in the file keep their current seating, so you can upload one day at a time.',
             'This file starts with the seating already saved, so you can edit it and upload it again.',
@@ -180,6 +184,7 @@ class SeatingService
         }
 
         $hasCourses = strcasecmp(trim((string) $sheet->getCell([5, 1])->getValue()), self::COURSES_HEADER) === 0;
+        $hasCentre = strcasecmp(trim((string) $sheet->getCell([6, 1])->getValue()), self::CENTRE_HEADER) === 0;
         $slots = DutyService::examSlots($cycleId);
         $slotIds = [];
         foreach (Db::conn()->query('SELECT id, label FROM time_slots')->fetchAll() as $t) {
@@ -196,6 +201,7 @@ class SeatingService
             $room = trim((string) preg_replace('/\s+/u', ' ', (string) $sheet->getCell([3, $r])->getValue()));
             $rawStudents = $sheet->getCell([4, $r])->getValue();
             $codes = $hasCourses ? trim((string) $sheet->getCell([5, $r])->getValue()) : '';
+            $centre = $hasCentre ? trim((string) $sheet->getCell([6, $r])->getValue()) : '';
             if (($rawDate === null || $rawDate === '') && $session === '' && $room === '' && ($rawStudents === null || $rawStudents === '')) {
                 continue;
             }
@@ -234,7 +240,7 @@ class SeatingService
             }
             $seen[$dupKey] = $r;
             $groups[$k] ??= ['exam_date' => $date, 'time_slot_id' => $slotId, 'rooms' => []];
-            $groups[$k]['rooms'][] = [$room, $students, $codes];
+            $groups[$k]['rooms'][] = [$room, $students, $codes, $centre];
         }
         if ($sheet->getHighestDataRow() > self::MAX_ROWS + 1) {
             $errors[] = ['row' => self::MAX_ROWS + 2, 'field' => 'file', 'message' => 'Too many rows (max ' . self::MAX_ROWS . ')'];

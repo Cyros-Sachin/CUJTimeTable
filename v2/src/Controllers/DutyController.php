@@ -128,9 +128,12 @@ class DutyController
             'staff_id' => ['required', 'int', 'min:1'],
             'role' => ['in:' . implode(',', DutyService::ROLES)],
             'room_id' => ['int', 'min:1'],
+            'centre' => ['string', 'max:' . DutyService::CENTRE_MAX],
         ]);
         $role = $data['role'] ?? 'INVIGILATOR';
-        $id = DutyService::addAssignment($cycleId, $slot['exam_date'], $slot['time_slot_id'], $data['staff_id'], $role, $data['room_id'] ?? null, self::force($request), (int) $user['id']);
+        $centre = isset($data['centre']) && trim((string) $data['centre']) !== '' ? trim((string) $data['centre']) : null;
+        $id = DutyService::addAssignment($cycleId, $slot['exam_date'], $slot['time_slot_id'], $data['staff_id'], $role, $data['room_id'] ?? null,
+            self::force($request), (int) $user['id'], $centre);
         AuditService::log((int) $user['id'], 'DUTY_ADD', 'duty_assignments', (string) $id, $slot + $data + ['cycle_id' => $cycleId], $request->ip);
         Response::json(['id' => $id], 201);
     }
@@ -165,7 +168,7 @@ class DutyController
 
     // ---- Seating allotment ----------------------------------------------------------------
 
-    /** Replace one session's seating from the page: rooms = [{room, students}, ...] ([] clears it). */
+    /** Replace one session's seating from the page: rooms = [{room, students, courses?, centre?}, ...] ([] clears it). */
     public function setSeating(Request $request): void
     {
         $user = Auth::requireRole('EXAM_CELL');
@@ -190,7 +193,11 @@ class DutyController
             if (mb_strlen($codes) > 1000) {
                 $errors["rooms.{$i}.courses"] = 'Too many course codes';
             }
-            $clean[] = [$name, (int) $students, $codes];
+            $centre = trim((string) preg_replace('/\s+/u', ' ', (string) ($r['centre'] ?? '')));
+            if (mb_strlen($centre) > DutyService::CENTRE_MAX) {
+                $errors["rooms.{$i}.centre"] = 'Centre name is too long (max ' . DutyService::CENTRE_MAX . ' characters)';
+            }
+            $clean[] = [$name, (int) $students, $codes, $centre];
         }
         if ($errors) {
             throw new HttpException(422, 'VALIDATION', 'Check the highlighted rooms', $errors);

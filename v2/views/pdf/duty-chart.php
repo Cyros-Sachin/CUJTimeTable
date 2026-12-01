@@ -27,15 +27,27 @@ $title = 'INVIGILATION DUTY CHART - ' . mb_strtoupper($cycle['title']) . ' - ' .
 $person = static fn (array $a): string => pdf_text($a['name']) . ' <span class="code">(' . e($a['employee_code']) . ')</span>';
 $inline = static fn (array $list): string => $list ? implode(' &nbsp;&middot;&nbsp; ', array_map($person, $list)) : '<span class="muted">&mdash;</span>';
 
+// One centre line: "Deputy Supdt.: X  |  Reserve: A, B", with what is still missing.
+$staffLine = static function (array $list, int $required) use ($person): string {
+    $out = $list ? implode(', ', array_map($person, $list)) : '';
+    $missing = $required - count($list);
+    if ($missing > 0) {
+        $out .= ($out !== '' ? ', ' : '') . '<span class="short">' . $missing . ' not assigned</span>';
+    }
+    return $out !== '' ? $out : '<span class="muted">&mdash;</span>';
+};
+
 $totRooms = 0;
 $totInv = 0;
 $totRes = 0;
+$totDep = 0;
 $totShort = 0;
 foreach ($slots as $s) {
     $totRooms += count($s['rooms']);
     $totInv += count($s['invigilators']);
     $totRes += count($s['reserves']);
-    $totShort += $s['shortfall'] + $s['reserve_shortfall'];
+    $totDep += count($s['deputies'] ?? []);
+    $totShort += $s['shortfall'] + $s['reserve_shortfall'] + ($s['deputy_shortfall'] ?? 0);
 }
 ?>
 <!doctype html>
@@ -64,6 +76,9 @@ foreach ($slots as $s) {
   tr.sess .when { font-weight: bold; color: #1e3a8a; font-size: 9.4pt; }
   tr.sess .meta { color: #333; }
   tr.res td { background: #f3f6fb; font-size: 8.2pt; }
+  tr.ctr td { background: #eef2f9; font-size: 8.2pt; border-top: 0.8px solid #5b6b8c; }
+  tr.ctr .cname { font-weight: bold; color: #1e3a8a; }
+  tr.ctr .lbl { font-weight: bold; }
   tr.alt td { background: #fafbfd; }
   td.c { text-align: center; }
   td.rm { font-weight: bold; }
@@ -99,7 +114,7 @@ foreach ($slots as $s) {
     </tr>
   </table>
   <div class="summary">
-    <?= count($slots) ?> sessions &middot; <?= $totRooms ?> rooms &middot; <?= $totInv ?> invigilator duties<?php if ($totRes): ?> &middot; <?= $totRes ?> reserve duties<?php endif; ?>
+    <?= count($slots) ?> sessions &middot; <?= $totRooms ?> rooms &middot; <?= $totInv ?> invigilator duties<?php if ($totDep): ?> &middot; <?= $totDep ?> deputy superintendent duties<?php endif; ?><?php if ($totRes): ?> &middot; <?= $totRes ?> reserve duties<?php endif; ?>
     <?php if ($totShort): ?> &middot; <span class="short"><?= $totShort ?> unfilled</span><?php endif; ?>
   </div>
 
@@ -115,20 +130,32 @@ foreach ($slots as $s) {
     </thead>
     <tbody>
     <?php foreach ($slots as $s):
-        $short = $s['shortfall'] + $s['reserve_shortfall']; ?>
+        $short = $s['shortfall'] + $s['reserve_shortfall'] + ($s['deputy_shortfall'] ?? 0); ?>
       <tr class="sess">
         <td colspan="<?= $cols ?>">
           <span class="when"><?= e(ddmmyyyy($s['exam_date'])) ?> (<?= e($s['weekday']) ?>) &nbsp;&middot;&nbsp; <?= e($s['time_slot_label']) ?></span>
-          <span class="meta">&nbsp;&nbsp;|&nbsp; <?= (int) $s['paper_count'] ?> papers &middot; <?= (int) $s['total_students'] ?> students<?php if ($s['has_seating']): ?> &middot; <?= count($s['rooms']) ?> rooms<?php endif; ?> &middot; <?= (int) $s['required'] ?> invigilators</span>
+          <span class="meta">&nbsp;&nbsp;|&nbsp; <?= (int) $s['paper_count'] ?> papers &middot; <?= (int) $s['total_students'] ?> students<?php if ($s['has_seating']): ?> &middot; <?= count($s['rooms']) ?> rooms<?php endif; ?> &middot; <?= (int) $s['required'] ?> invigilators<?php if ($s['has_seating']): ?> &middot; <?= count($s['centres']) ?> centre(s)<?php endif; ?></span>
           <?php if ($short): ?>&nbsp;&middot; <span class="short"><?= $short ?> unfilled</span><?php endif; ?>
         </td>
       </tr>
-      <?php if ($s['has_seating']): ?>
-        <?php foreach ($s['rooms'] as $ri => $room):
-            $inv = $room['invigilators'];
-            $extra = array_slice($inv, $invCols); ?>
-        <tr<?= $ri % 2 ? ' class="alt"' : '' ?>>
-          <td class="c"><?= $ri + 1 ?></td>
+      <?php if ($s['has_seating']):
+          $sn = 0;
+          foreach ($s['centres'] as $c):
+            $cRooms = array_values(array_filter($s['rooms'], fn ($r) => $r['centre'] === $c['centre'])); ?>
+        <tr class="ctr">
+          <td colspan="<?= $cols ?>">
+            <span class="cname">Centre: <?= pdf_text((string) $c['centre']) ?></span>
+            <span class="muted">(<?= (int) $c['rooms'] ?> rooms &middot; <?= (int) $c['students'] ?> students)</span>
+            &nbsp;&nbsp;<span class="lbl">Deputy Superintendent:</span> <?= $staffLine($c['deputies'], $c['deputy_required']) ?>
+            &nbsp;&nbsp;|&nbsp; <span class="lbl">Reserve:</span> <?= $staffLine($c['reserves'], $c['reserve_required']) ?>
+          </td>
+        </tr>
+          <?php foreach ($cRooms as $room):
+              $inv = $room['invigilators'];
+              $extra = array_slice($inv, $invCols);
+              $sn++; ?>
+        <tr<?= $sn % 2 === 0 ? ' class="alt"' : '' ?>>
+          <td class="c"><?= $sn ?></td>
           <td class="rm"><?= pdf_text($room['room']) ?></td>
           <td class="c"><?= (int) $room['students'] ?></td>
           <td class="crs"><?= !empty($room['courses']) ? e(implode(', ', array_column($room['courses'], 'code'))) : '<span class="muted">&ndash;</span>' ?></td>
@@ -140,15 +167,20 @@ foreach ($slots as $s) {
             </td>
           <?php endfor; ?>
         </tr>
+          <?php endforeach; ?>
         <?php endforeach; ?>
         <?php if ($s['unroomed']): ?>
         <tr><td></td><td class="rm">No room yet</td><td colspan="<?= $cols - 2 ?>"><?= $inline($s['unroomed']) ?></td></tr>
         <?php endif; ?>
-      <?php else: ?>
+      <?php else:
+          $c = $s['centres'][0] ?? ['deputies' => $s['deputies'] ?? [], 'deputy_required' => 0, 'reserves' => $s['reserves'], 'reserve_required' => 0]; ?>
         <tr><td></td><td class="rm">Invigilators</td><td colspan="<?= $cols - 2 ?>"><?= $inline($s['invigilators']) ?></td></tr>
-      <?php endif; ?>
-      <?php if ($s['reserves']): ?>
-        <tr class="res"><td></td><td class="rm">Reserve</td><td colspan="<?= $cols - 2 ?>"><?= $inline($s['reserves']) ?></td></tr>
+        <?php if ($c['deputies'] || $c['deputy_required']): ?>
+        <tr class="res"><td></td><td class="rm">Deputy Supdt.</td><td colspan="<?= $cols - 2 ?>"><?= $staffLine($c['deputies'], $c['deputy_required']) ?></td></tr>
+        <?php endif; ?>
+        <?php if ($c['reserves'] || $c['reserve_required']): ?>
+        <tr class="res"><td></td><td class="rm">Reserve</td><td colspan="<?= $cols - 2 ?>"><?= $staffLine($c['reserves'], $c['reserve_required']) ?></td></tr>
+        <?php endif; ?>
       <?php endif; ?>
     <?php endforeach; ?>
     </tbody>

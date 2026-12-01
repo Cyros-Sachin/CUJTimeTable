@@ -17,7 +17,7 @@ class DutyLetterMailService
     /** Fingerprint of one staff_load row's duties (date, slot, role, room). */
     public static function dutiesHash(array $person): string
     {
-        $parts = array_map(static fn ($d) => [$d['exam_date'], (int) $d['time_slot_id'], $d['role'], (string) ($d['room'] ?? '')], $person['duties']);
+        $parts = array_map(static fn ($d) => [$d['exam_date'], (int) $d['time_slot_id'], $d['role'], (string) ($d['room'] ?? $d['centre'] ?? '')], $person['duties']);
         return sha1((string) json_encode($parts));
     }
 
@@ -109,14 +109,15 @@ class DutyLetterMailService
     {
         $exam = $cycle['title'] . ' - ' . $cycle['month_year'];
         $e = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
-        $role = static fn (string $r): string => $r === 'RESERVE' ? 'Reserve' : 'Invigilator';
+        $role = static fn (string $r): string => DutyService::roleLabel($r);
 
         $lines = [];
         $rows = '';
         foreach ($person['duties'] as $d) {
             $when = ddmmyyyy($d['exam_date']) . ' (' . $d['weekday'] . '), ' . $d['time_slot_label'];
-            $where = $d['room'] ? (string) $d['room'] : '—';
-            $lines[] = '- ' . $when . ': ' . $role($d['role']) . ($d['room'] ? ', ' . $d['room'] : '');
+            $place = DutyService::dutyPlace($d);
+            $where = $place ?? '—';
+            $lines[] = '- ' . $when . ': ' . $role($d['role']) . ($place !== null ? ', ' . $place : '');
             $rows .= '<tr><td style="padding:4px 10px;border:1px solid #d1d5db">' . $e($when) . '</td>'
                 . '<td style="padding:4px 10px;border:1px solid #d1d5db">' . $e($role($d['role'])) . '</td>'
                 . '<td style="padding:4px 10px;border:1px solid #d1d5db">' . $e($where) . '</td></tr>';

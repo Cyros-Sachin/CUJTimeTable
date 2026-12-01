@@ -48,9 +48,14 @@
           <div class="invalid-text" data-error-for="min_per_slot"></div>
         </div>
         <div class="col-6">
-          <label class="form-label small" for="set_reserve">Reserves per slot</label>
+          <label class="form-label small" for="set_reserve">Reserves per centre per session</label>
           <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve" name="reserve_per_slot" />
           <div class="invalid-text" data-error-for="reserve_per_slot"></div>
+        </div>
+        <div class="col-6">
+          <label class="form-label small" for="set_deputy">Deputy Superintendents per centre per session</label>
+          <input type="number" min="0" max="10" class="form-control form-control-sm" id="set_deputy" name="deputy_per_centre" />
+          <div class="invalid-text" data-error-for="deputy_per_centre"></div>
         </div>
         <div class="col-6">
           <label class="form-label small" for="set_day">Max duties per day</label>

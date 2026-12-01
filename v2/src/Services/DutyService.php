@@ -19,7 +19,11 @@ use PDO;
  *    The slot needs the sum over its rooms, and each invigilator is posted to a room.
  *  - Slot WITHOUT seating yet: max(min_per_slot, ceil(students / students_per_invigilator)), unless
  *    the Exam Cell stored an override. These duties have no room until seating is added.
- * Reserves per slot come from the roster settings and are never tied to a room.
+ * Centres: each room belongs to an examination centre (building) - the seating's Centre column, or
+ * else the first word of the room name ("DDE Room No. 02" -> DDE). Every centre in use in a session
+ * gets deputy_per_centre Deputy Superintendents (default 1) and reserve_per_slot reserves (default 2;
+ * the column keeps its old name but now counts per centre). A session without seating counts as one
+ * centre. Deputies and reserves are never tied to a room.
  *
  * Rotation (generate()): a least-recently-assigned cyclic queue. Slots are processed in date/time
  * order (rooms in seating order within a slot); each takes the first eligible staff from the front
@@ -41,12 +45,36 @@ use PDO;
  */
 class DutyService
 {
-    public const ROLES = ['INVIGILATOR', 'RESERVE'];
+    public const ROLES = ['INVIGILATOR', 'RESERVE', 'DEPUTY'];
+
+    /** Printed name of a duty role. */
+    public static function roleLabel(string $role, bool $short = false): string
+    {
+        return match ($role) {
+            'RESERVE' => $short ? 'Reserve' : 'Reserve Invigilator',
+            'DEPUTY' => $short ? 'Deputy Supdt.' : 'Deputy Superintendent',
+            default => 'Invigilator',
+        };
+    }
+
+    /** Where a duty (staff_load duty row) is: its room, or "Centre: X" for deputies / reserves. */
+    public static function dutyPlace(array $d): ?string
+    {
+        if (!empty($d['room'])) {
+            return (string) $d['room'];
+        }
+        return !empty($d['centre']) ? 'Centre: ' . $d['centre'] : null;
+    }
+
+    /** Centre name for rooms whose name does not start with a building, e.g. "Room 101". */
+    public const MAIN_CENTRE = 'Main Centre';
+    public const CENTRE_MAX = 60;
 
     public const SETTINGS_RULES = [
         'students_per_invigilator' => ['int', 'min:1', 'max:1000'],
         'min_per_slot' => ['int', 'min:0', 'max:500'],
         'reserve_per_slot' => ['int', 'min:0', 'max:100'],
+        'deputy_per_centre' => ['int', 'min:0', 'max:10'],
         'max_per_day' => ['int', 'min:1', 'max:10'],
         'max_duties_asst' => ['int', 'min:0', 'max:100'],
         'max_duties_assoc' => ['int', 'min:0', 'max:100'],
@@ -123,6 +151,7 @@ class DutyService
             'max_duties_asst', 'max_duties_assoc', 'max_duties_prof', 'room_threshold', 'per_room_small', 'per_room_large', 'exclude_own_department'] as $k) {
             $r[$k] = (int) $r[$k];
         }
+        $r['deputy_per_centre'] = (int) ($r['deputy_per_centre'] ?? 1); // migration 012
         // Columns from migration 011 (defaults until it has run).
         $r['auto_raise_caps'] = (int) ($r['auto_raise_caps'] ?? 1);
         foreach (self::RAISE_COLUMNS as $col) {
@@ -228,15 +257,83 @@ class DutyService
         return $out;
     }
 
-    /** @return array<string,array<int,array{id:int,room:string,students:int,course_codes:string[]}>> seating per "date|slotId", in seating order */
+    /**
+     * The centre a room belongs to: the given centre, else the first word of the room name
+     * ("DDE Room No. 02" -> "DDE", "Aryabhatta T-331" -> "Aryabhatta"); names starting with a
+     * generic word or a number ("Room 101", "101") go to MAIN_CENTRE.
+     */
+    public static function centreOf(string $room, ?string $explicit = null): string
+    {
+        $explicit = trim((string) preg_replace('/\s+/u', ' ', (string) $explicit));
+        if ($explicit !== '') {
+            return mb_substr($explicit, 0, self::CENTRE_MAX);
+        }
+        $first = (string) strtok(trim($room), ' ');
+        if ($first === '' || preg_match('/^(room|rm|hall|lab|class|classroom|block|no\.?|\d.*)$/i', $first)) {
+            return self::MAIN_CENTRE;
+        }
+        return $first;
+    }
+
+    /** Centres in use in one slot, in seating order; [null] (one unnamed centre) when it has no seating. */
+    private static function slotCentres(array $slotRooms): array
+    {
+        $names = array_values(array_unique(array_column($slotRooms, 'centre')));
+        return $names ?: [null];
+    }
+
+    /**
+     * Deputies and reserves of one slot grouped by centre, with what each centre needs.
+     * Duties with no (or a no longer used) centre are shown under the first centre still short.
+     */
+    private static function centreDuties(array $names, array $slotRooms, array $reserves, array $deputies, array $roster): array
+    {
+        $out = [];
+        foreach ($names as $n) {
+            $rooms = array_values(array_filter($slotRooms, fn ($r) => $r['centre'] === $n));
+            $out[] = ['centre' => $n, 'rooms' => count($rooms), 'students' => array_sum(array_column($rooms, 'students')),
+                'deputy_required' => $roster['deputy_per_centre'], 'reserve_required' => $roster['reserve_per_slot'],
+                'deputies' => [], 'reserves' => []];
+        }
+        foreach (['deputies' => [$deputies, 'deputy_required'], 'reserves' => [$reserves, 'reserve_required']] as $key => [$list, $reqKey]) {
+            $loose = [];
+            foreach ($list as $a) {
+                $i = $a['centre'] !== null ? array_search($a['centre'], $names, true) : false;
+                if ($i !== false) {
+                    $out[$i][$key][] = $a;
+                } else {
+                    $loose[] = $a;
+                }
+            }
+            foreach ($loose as $a) {
+                $target = 0;
+                foreach ($out as $i => $c) {
+                    if (count($c[$key]) < $c[$reqKey]) {
+                        $target = $i;
+                        break;
+                    }
+                }
+                $out[$target][$key][] = $a;
+            }
+        }
+        foreach ($out as &$c) {
+            $c['deputy_shortfall'] = max(0, $c['deputy_required'] - count($c['deputies']));
+            $c['reserve_shortfall'] = max(0, $c['reserve_required'] - count($c['reserves']));
+        }
+        unset($c);
+        return $out;
+    }
+
+    /** @return array<string,array<int,array{id:int,room:string,centre:string,students:int,course_codes:string[]}>> seating per "date|slotId", in seating order */
     private static function rooms(PDO $pdo, int $rosterId): array
     {
-        $stmt = $pdo->prepare('SELECT id, exam_date, time_slot_id, room, students, course_codes FROM duty_rooms WHERE roster_id = :r ORDER BY exam_date, time_slot_id, sort_order, id');
+        $stmt = $pdo->prepare('SELECT id, exam_date, time_slot_id, room, centre, students, course_codes FROM duty_rooms WHERE roster_id = :r ORDER BY exam_date, time_slot_id, sort_order, id');
         $stmt->execute(['r' => $rosterId]);
         $out = [];
         foreach ($stmt->fetchAll() as $r) {
             $out[self::key($r['exam_date'], (int) $r['time_slot_id'])][] = [
                 'id' => (int) $r['id'], 'room' => $r['room'], 'students' => (int) $r['students'],
+                'centre' => self::centreOf($r['room'], $r['centre']),
                 'course_codes' => self::splitCodes((string) $r['course_codes']),
             ];
         }
@@ -286,7 +383,7 @@ class DutyService
     private static function assignments(PDO $pdo, int $rosterId): array
     {
         $stmt = $pdo->prepare(
-            'SELECT a.id, a.exam_date, a.time_slot_id, a.room_id, a.staff_id, a.role, a.is_manual,
+            'SELECT a.id, a.exam_date, a.time_slot_id, a.room_id, a.centre, a.staff_id, a.role, a.is_manual,
                     r.room AS room_name,
                     s.employee_code, s.name, s.designation, s.email, s.phone, s.department_id, s.is_active,
                     d.name AS department_name, d.code AS department_code
@@ -360,12 +457,14 @@ class DutyService
         }
 
         $outSlots = [];
-        $totals = ['slots' => 0, 'slots_with_seating' => 0, 'rooms' => 0, 'required' => 0, 'reserve_required' => 0,
-            'assigned' => 0, 'shortfall' => 0, 'reserve_shortfall' => 0];
+        $totals = ['slots' => 0, 'slots_with_seating' => 0, 'rooms' => 0, 'centres' => 0, 'required' => 0, 'reserve_required' => 0,
+            'deputy_required' => 0, 'assigned' => 0, 'shortfall' => 0, 'reserve_shortfall' => 0, 'deputy_shortfall' => 0];
         foreach ($slots as $k => $s) {
             $inv = array_values(array_filter($byKey[$k] ?? [], fn ($a) => $a['role'] === 'INVIGILATOR'));
             $res = array_values(array_filter($byKey[$k] ?? [], fn ($a) => $a['role'] === 'RESERVE'));
+            $dep = array_values(array_filter($byKey[$k] ?? [], fn ($a) => $a['role'] === 'DEPUTY'));
             $slotRooms = $roomsByKey[$k] ?? [];
+            $centres = self::centreDuties(self::slotCentres($slotRooms), $slotRooms, $res, $dep, $roster);
             $computed = self::required($roster, $s['total_students']);
             $override = $overrides[$k] ?? null;
 
@@ -400,22 +499,29 @@ class DutyService
                 'computed_required' => $computed,
                 'override_required' => $slotRooms ? null : $override,
                 'required' => $required,
-                'reserve_required' => $roster['reserve_per_slot'],
+                'reserve_required' => array_sum(array_column($centres, 'reserve_required')),
+                'deputy_required' => array_sum(array_column($centres, 'deputy_required')),
                 'invigilators' => $inv,
                 'unroomed' => $slotRooms ? $unroomed : [],
                 'reserves' => $res,
+                'deputies' => $dep,
+                'centres' => $centres,
                 'shortfall' => $shortfall,
-                'reserve_shortfall' => max(0, $roster['reserve_per_slot'] - count($res)),
+                'reserve_shortfall' => array_sum(array_column($centres, 'reserve_shortfall')),
+                'deputy_shortfall' => array_sum(array_column($centres, 'deputy_shortfall')),
             ];
             $outSlots[] = $slot;
             $totals['slots']++;
             $totals['slots_with_seating'] += $slotRooms ? 1 : 0;
             $totals['rooms'] += count($slotRooms);
             $totals['required'] += $required;
-            $totals['reserve_required'] += $roster['reserve_per_slot'];
-            $totals['assigned'] += count($inv) + count($res);
+            $totals['centres'] += $slotRooms ? count($centres) : 0;
+            $totals['reserve_required'] += $slot['reserve_required'];
+            $totals['deputy_required'] += $slot['deputy_required'];
+            $totals['assigned'] += count($inv) + count($res) + count($dep);
             $totals['shortfall'] += $slot['shortfall'];
             $totals['reserve_shortfall'] += $slot['reserve_shortfall'];
+            $totals['deputy_shortfall'] += $slot['deputy_shortfall'];
         }
 
         // Duty load per staff member: every active staff (zero rows included) plus anyone inactive who still has duties.
@@ -432,7 +538,7 @@ class DutyService
                 'designation' => $s['designation'], 'email' => $s['email'], 'phone' => $s['phone'],
                 'department_name' => $s['department_name'], 'is_active' => (int) $s['is_active'],
                 'max_duties' => self::maxDuties($s['designation'], $roster),
-                'invigilator' => 0, 'reserve' => 0, 'total' => 0, 'duties' => [],
+                'invigilator' => 0, 'reserve' => 0, 'deputy' => 0, 'total' => 0, 'duties' => [],
             ];
         }
         foreach ($assignments as $a) {
@@ -441,12 +547,13 @@ class DutyService
                 continue;
             }
             $l = &$load[$a['staff_id']];
-            $l[$a['role'] === 'RESERVE' ? 'reserve' : 'invigilator']++;
+            $l[['RESERVE' => 'reserve', 'DEPUTY' => 'deputy'][$a['role']] ?? 'invigilator']++;
             $l['total']++;
             $l['duties'][] = [
                 'assignment_id' => $a['id'], 'exam_date' => $a['exam_date'], 'weekday' => weekday_of($a['exam_date']),
                 'time_slot_id' => $a['time_slot_id'], 'time_slot_label' => $slots[$k]['time_slot_label'],
                 'start_time' => $slots[$k]['start_time'], 'role' => $a['role'], 'room' => $a['room_name'],
+                'centre' => $a['role'] === 'INVIGILATOR' ? null : $a['centre'],
                 'courses' => $a['room_id'] !== null ? ($roomById[$a['room_id']]['courses'] ?? []) : [],
             ];
             unset($l);
@@ -563,10 +670,10 @@ class DutyService
             $courses = self::slotCourses($pdo, $cycleId);
 
             $ins = $pdo->prepare(
-                'INSERT INTO duty_rooms (roster_id, exam_date, time_slot_id, room, students, course_codes, sort_order)
-                 VALUES (:r, :d, :s, :room, :students, :codes, :o)'
+                'INSERT INTO duty_rooms (roster_id, exam_date, time_slot_id, room, centre, students, course_codes, sort_order)
+                 VALUES (:r, :d, :s, :room, :centre, :students, :codes, :o)'
             );
-            $upd = $pdo->prepare('UPDATE duty_rooms SET students = :students, course_codes = :codes, sort_order = :o, room = :room WHERE id = :id');
+            $upd = $pdo->prepare('UPDATE duty_rooms SET students = :students, course_codes = :codes, sort_order = :o, room = :room, centre = :centre WHERE id = :id');
             $del = $pdo->prepare('DELETE FROM duty_rooms WHERE id = :id');
             $roomCount = 0;
             foreach ($seating as $entry) {
@@ -591,14 +698,16 @@ class DutyService
                         throw new HttpException(422, 'VALIDATION', 'No paper ' . implode(', ', $unknown) . ' on ' . ddmmyyyy($entry['exam_date']) . " in that session (room \"{$room}\")");
                     }
                     $codeText = $codes ? implode(', ', $codes) : null;
+                    $centre = trim((string) preg_replace('/\s+/u', ' ', (string) ($spec[3] ?? '')));
+                    $centre = $centre !== '' ? mb_substr($centre, 0, self::CENTRE_MAX) : null;
                     if ($codeText !== null && mb_strlen($codeText) > 1000) {
                         throw new HttpException(422, 'VALIDATION', "Too many course codes for room \"{$room}\"");
                     }
                     if (isset($current[$lk])) {
-                        $upd->execute(['students' => $students, 'codes' => $codeText, 'o' => $i, 'room' => $room, 'id' => $current[$lk]]);
+                        $upd->execute(['students' => $students, 'codes' => $codeText, 'o' => $i, 'room' => $room, 'centre' => $centre, 'id' => $current[$lk]]);
                         $keep[$lk] = $current[$lk];
                     } else {
-                        $ins->execute(['r' => $roster['id'], 'd' => $entry['exam_date'], 's' => (int) $entry['time_slot_id'], 'room' => $room, 'students' => $students, 'codes' => $codeText, 'o' => $i]);
+                        $ins->execute(['r' => $roster['id'], 'd' => $entry['exam_date'], 's' => (int) $entry['time_slot_id'], 'room' => $room, 'centre' => $centre, 'students' => $students, 'codes' => $codeText, 'o' => $i]);
                         $keep[$lk] = (int) $pdo->lastInsertId();
                     }
                     $roomCount++;
@@ -619,7 +728,7 @@ class DutyService
         $pdo = Db::conn();
         $roster = self::roster($cycleId, $pdo);
         $stmt = $pdo->prepare(
-            'SELECT r.exam_date, t.label AS time_slot_label, r.room, r.students, r.course_codes
+            'SELECT r.exam_date, t.label AS time_slot_label, r.room, r.centre, r.students, r.course_codes
              FROM duty_rooms r JOIN time_slots t ON t.id = r.time_slot_id
              WHERE r.roster_id = :r ORDER BY r.exam_date, t.start_time, r.sort_order, r.id'
         );
@@ -698,10 +807,11 @@ class DutyService
             $keptManual = array_sum(array_map('count', $manual));
 
             $insert = $pdo->prepare(
-                'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, staff_id, role, is_manual, created_by)
-                 VALUES (:r, :d, :s, :room, :staff, :role, 0, :u)'
+                'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, centre, staff_id, role, is_manual, created_by)
+                 VALUES (:r, :d, :s, :room, :centre, :staff, :role, 0, :u)'
             );
             $postToRoom = $pdo->prepare('UPDATE duty_assignments SET room_id = :room WHERE id = :id');
+            $postToCentre = $pdo->prepare('UPDATE duty_assignments SET centre = :c WHERE id = :id');
             $moveToBack = static function (array $queue, array $ids): array {
                 if (!$ids) {
                     return $queue;
@@ -729,7 +839,6 @@ class DutyService
                 // Buckets to fill: one per room of the seating allotment, or one for the whole slot.
                 $slotRooms = $roomsByKey[$k] ?? [];
                 $manualInv = array_values(array_filter($manual[$k] ?? [], fn ($a) => $a['role'] === 'INVIGILATOR'));
-                $manualRes = count(array_filter($manual[$k] ?? [], fn ($a) => $a['role'] === 'RESERVE'));
                 $buckets = [];
                 if ($slotRooms) {
                     $roomIds = array_column($slotRooms, 'id');
@@ -755,7 +864,37 @@ class DutyService
                     $need = ($overrides[$k] ?? self::required($roster, $slot['total_students'])) - count($manualInv);
                     $buckets[] = ['role' => 'INVIGILATOR', 'room' => null, 'need' => max(0, $need)];
                 }
-                $buckets[] = ['role' => 'RESERVE', 'room' => null, 'need' => max(0, $roster['reserve_per_slot'] - $manualRes)];
+                // Per centre: Deputy Superintendents (filled before the rooms) and reserves (after).
+                // Hand-added ones without a known centre are given to centres that still need someone.
+                $centreNames = self::slotCentres($slotRooms);
+                $centreBuckets = ['DEPUTY' => [], 'RESERVE' => []];
+                foreach (['DEPUTY' => $roster['deputy_per_centre'], 'RESERVE' => $roster['reserve_per_slot']] as $role => $per) {
+                    $haveC = array_fill(0, count($centreNames), 0);
+                    $looseC = [];
+                    foreach ($manual[$k] ?? [] as $a) {
+                        if ($a['role'] !== $role) {
+                            continue;
+                        }
+                        $i = $a['centre'] !== null ? array_search($a['centre'], $centreNames, true) : false;
+                        if ($i !== false) {
+                            $haveC[$i]++;
+                        } else {
+                            $looseC[] = $a;
+                        }
+                    }
+                    foreach ($centreNames as $i => $c) {
+                        $need = $per - $haveC[$i];
+                        while ($need > 0 && $looseC) {
+                            $a = array_shift($looseC);
+                            if ($c !== null) {
+                                $postToCentre->execute(['c' => $c, 'id' => $a['id']]);
+                            }
+                            $need--;
+                        }
+                        $centreBuckets[$role][] = ['role' => $role, 'room' => null, 'centre' => $c, 'need' => max(0, $need)];
+                    }
+                }
+                $buckets = array_merge($centreBuckets['DEPUTY'], $buckets, $centreBuckets['RESERVE']);
 
                 // Free for this slot, leaving the designation limit aside.
                 $freeHere = static function (int $id) use (&$dayCount, $date, $slotId, $roster, $unavailable, $staff, $slotDepts): bool {
@@ -780,7 +919,7 @@ class DutyService
                             $dayCount[$id][$date] = ($dayCount[$id][$date] ?? 0) + 1;
                             $totalCount[$id] = ($totalCount[$id] ?? 0) + 1;
                         }
-                        if (!$autoRaise || $b['role'] !== 'INVIGILATOR' || count($picked) >= $b['need']) {
+                        if (!$autoRaise || $b['role'] === 'RESERVE' || count($picked) >= $b['need']) {
                             break;
                         }
                         // Staff exhausted: raise one designation's limit by one duty - Assistant first,
@@ -811,7 +950,7 @@ class DutyService
                     }
                     foreach ($picked as $id) {
                         $insert->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $b['room']['id'] ?? null,
-                            'staff' => $id, 'role' => $b['role'], 'u' => $userId]);
+                            'centre' => $b['centre'] ?? null, 'staff' => $id, 'role' => $b['role'], 'u' => $userId]);
                     }
                     $queue = $moveToBack($queue, $picked);
                     $assigned += count($picked);
@@ -819,7 +958,7 @@ class DutyService
                     if ($missing > 0) {
                         $shortfall += $missing;
                         $shortSlots[] = ['exam_date' => $date, 'time_slot_label' => $slot['time_slot_label'], 'role' => $b['role'],
-                            'room' => $b['room']['room'] ?? null, 'missing' => $missing];
+                            'room' => $b['room']['room'] ?? null, 'centre' => $b['centre'] ?? null, 'missing' => $missing];
                     }
                 }
             }
@@ -929,15 +1068,26 @@ class DutyService
         }
     }
 
-    /** $roomId: post the invigilator to this room of the slot's seating (null for reserves / no seating). */
-    public static function addAssignment(int $cycleId, string $date, int $slotId, int $staffId, string $role, ?int $roomId, bool $force, int $userId): int
+    /**
+     * $roomId: post the invigilator to this room of the slot's seating (null for reserves / deputies / no seating).
+     * $centre: the centre a reserve / deputy serves; required when the slot has seating.
+     */
+    public static function addAssignment(int $cycleId, string $date, int $slotId, int $staffId, string $role, ?int $roomId, bool $force, int $userId, ?string $centre = null): int
     {
-        return Db::transaction(function (PDO $pdo) use ($cycleId, $date, $slotId, $staffId, $role, $roomId, $force, $userId) {
+        return Db::transaction(function (PDO $pdo) use ($cycleId, $date, $slotId, $staffId, $role, $roomId, $force, $userId, $centre) {
             $roster = self::roster($cycleId, $pdo, true);
             self::assertEditable($roster);
             $slot = self::slotOrFail($cycleId, $date, $slotId, $pdo);
-            if ($role === 'RESERVE') {
+            if ($role === 'INVIGILATOR') {
+                $centre = null;
+            } else {
                 $roomId = null;
+                $names = self::slotCentres(self::rooms($pdo, $roster['id'])[self::key($date, $slotId)] ?? []);
+                if ($names === [null]) {
+                    $centre = null;
+                } elseif ($centre === null || !in_array($centre, $names, true)) {
+                    throw new HttpException(422, 'VALIDATION', 'Pick one of this session\'s centres: ' . implode(', ', $names));
+                }
             }
             if ($roomId !== null) {
                 $stmt = $pdo->prepare('SELECT id FROM duty_rooms WHERE id = :id AND roster_id = :r AND exam_date = :d AND time_slot_id = :s');
@@ -949,9 +1099,9 @@ class DutyService
             $staff = self::staffOrFail($pdo, $staffId);
             self::confirmWarnings(self::check($pdo, $roster, $staff, $slot), $force);
             $pdo->prepare(
-                'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, staff_id, role, is_manual, created_by)
-                 VALUES (:r, :d, :s, :room, :staff, :role, 1, :u)'
-            )->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $roomId, 'staff' => $staffId, 'role' => $role, 'u' => $userId]);
+                'INSERT INTO duty_assignments (roster_id, exam_date, time_slot_id, room_id, centre, staff_id, role, is_manual, created_by)
+                 VALUES (:r, :d, :s, :room, :centre, :staff, :role, 1, :u)'
+            )->execute(['r' => $roster['id'], 'd' => $date, 's' => $slotId, 'room' => $roomId, 'centre' => $centre, 'staff' => $staffId, 'role' => $role, 'u' => $userId]);
             return (int) $pdo->lastInsertId();
         });
     }

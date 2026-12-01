@@ -13,7 +13,7 @@ let staffList = [];
 
 const $ = (id) => document.getElementById(id);
 const isPublished = () => overview && overview.roster.status === 'PUBLISHED';
-const roleLabel = (role) => (role === 'RESERVE' ? 'Reserve' : 'Invigilator');
+const roleLabel = (role) => ({ RESERVE: 'Reserve', DEPUTY: 'Deputy Superintendent' }[role] || 'Invigilator');
 
 function errorMessage(err, fallback) {
   return err instanceof ApiError ? err.message : fallback;
@@ -130,13 +130,13 @@ async function pickStaffForSlot(slot, title) {
 
 // ---- Actions ----------------------------------------------------------------------------
 
-async function addToSlot(slot, role, room = null) {
-  const where = room ? ` · ${room.room}` : '';
+async function addToSlot(slot, role, room = null, centre = null) {
+  const where = room ? ` · ${room.room}` : (centre ? ` · ${centre}` : '');
   const staffId = await pickStaffForSlot(slot, `Add ${roleLabel(role).toLowerCase()} · ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}${where}`);
   if (!staffId) return;
   await withConflictConfirm(
     (force) => apiSend('POST', '/duties/assignments', {
-      cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id, staff_id: staffId, role, room_id: room ? room.id : null, force,
+      cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id, staff_id: staffId, role, room_id: room ? room.id : null, centre, force,
     }),
     'Duty added',
   );
@@ -145,9 +145,10 @@ async function addToSlot(slot, role, room = null) {
 // ---- Seating allotment ------------------------------------------------------------------
 
 let seatingModalEl = null;
-function seatingRow(room = '', students = '', courses = '') {
+function seatingRow(room = '', students = '', courses = '', centre = '') {
   return el('tr', {}, [
-    el('td', {}, el('input', { type: 'text', class: 'form-control form-control-sm', 'data-f': 'room', maxlength: '60', value: room, placeholder: 'e.g. Room 101' })),
+    el('td', {}, el('input', { type: 'text', class: 'form-control form-control-sm', 'data-f': 'room', maxlength: '60', value: room, placeholder: 'e.g. DDE Room No. 02' })),
+    el('td', { style: 'width: 8.5rem' }, el('input', { type: 'text', class: 'form-control form-control-sm', 'data-f': 'centre', maxlength: '60', value: centre, placeholder: 'auto' })),
     el('td', { style: 'width: 7rem' }, el('input', { type: 'number', class: 'form-control form-control-sm', 'data-f': 'students', min: '1', max: '1000', value: String(students) })),
     el('td', {}, el('input', { type: 'text', class: 'form-control form-control-sm', 'data-f': 'courses', maxlength: '1000', value: courses, placeholder: 'optional, e.g. UCSE0O001T' })),
     el('td', { class: 'small text-muted text-nowrap', 'data-f': 'need' }),
@@ -163,7 +164,7 @@ async function editSeating(slot) {
       el('div', { class: 'modal-body' }, [
         el('p', { class: 'small text-muted', 'data-role': 'hint' }),
         el('table', { class: 'table table-sm align-middle mb-2' }, [
-          el('thead', {}, el('tr', {}, ['Room / Class', 'Students', 'Course codes', 'Teachers', ''].map((h) => el('th', {}, h)))),
+          el('thead', {}, el('tr', {}, ['Room / Class', 'Centre', 'Students', 'Course codes', 'Teachers', ''].map((h) => el('th', {}, h)))),
           el('tbody', { 'data-role': 'rows' }),
         ]),
         el('div', { class: 'd-flex justify-content-between align-items-center' }, [
@@ -185,10 +186,10 @@ async function editSeating(slot) {
   const r = overview.roster;
   const tbody = q('rows');
   q('title').textContent = `Seating · ${ddmmyyyy(slot.exam_date)} (${slot.weekday}) ${slot.time_slot_label}`;
-  q('hint').textContent = `${slot.total_students} students registered in this session. Each room gets ${r.per_room_small} teacher(s), or ${r.per_room_large} if it seats more than ${r.room_threshold}. Course codes are optional; the duty letters print them.`;
+  q('hint').textContent = `${slot.total_students} students registered in this session. Each room gets ${r.per_room_small} teacher(s), or ${r.per_room_large} if it seats more than ${r.room_threshold}. Course codes are optional; the duty letters print them. Centre: blank = first word of the room name; each centre gets ${r.deputy_per_centre} Deputy Superintendent(s) and ${r.reserve_per_slot} reserve(s).`;
   q('error').textContent = '';
   tbody.innerHTML = '';
-  (slot.rooms.length ? slot.rooms : [{ room: '', students: '' }]).forEach((x) => tbody.appendChild(seatingRow(x.room, x.students, (x.course_codes || []).join(', '))));
+  (slot.rooms.length ? slot.rooms : [{ room: '', students: '' }]).forEach((x) => tbody.appendChild(seatingRow(x.room, x.students, (x.course_codes || []).join(', '), x.centre || '')));
 
   const refresh = () => {
     let seated = 0;
@@ -231,6 +232,7 @@ async function editSeating(slot) {
         room: tr.querySelector('[data-f="room"]').value.trim(),
         students: Number(tr.querySelector('[data-f="students"]').value),
         courses: tr.querySelector('[data-f="courses"]').value.trim(),
+        centre: tr.querySelector('[data-f="centre"]').value.trim(),
       }))
       .filter((x) => x.room || x.students);
     if (!rooms.length) { q('error').textContent = 'Add at least one room, or use Clear seating.'; return; }
@@ -423,6 +425,7 @@ function renderHeader() {
   f.students_per_invigilator.value = r.students_per_invigilator;
   f.min_per_slot.value = r.min_per_slot;
   f.reserve_per_slot.value = r.reserve_per_slot;
+  f.deputy_per_centre.value = r.deputy_per_centre ?? 1;
   f.max_per_day.value = r.max_per_day;
   f.max_duties_asst.value = r.max_duties_asst;
   f.max_duties_assoc.value = r.max_duties_assoc;
@@ -450,11 +453,11 @@ function stat(label, value, hint, danger) {
 
 function renderStats() {
   const t = overview.totals;
-  const short = t.shortfall + t.reserve_shortfall;
+  const short = t.shortfall + t.reserve_shortfall + (t.deputy_shortfall || 0);
   $('statsRow').innerHTML = '';
   $('statsRow').append(
-    stat('Exam slots', t.slots, `${t.slots_with_seating} with seating · ${t.rooms} rooms`),
-    stat('Duties assigned', t.assigned, `of ${t.required + t.reserve_required} needed`),
+    stat('Exam slots', t.slots, `${t.slots_with_seating} with seating · ${t.rooms} rooms · ${t.centres || 0} centre-sessions`),
+    stat('Duties assigned', t.assigned, `of ${t.required + t.reserve_required + (t.deputy_required || 0)} needed (incl. ${t.deputy_required || 0} deputy, ${t.reserve_required} reserve)`),
     stat('Staff on duty', `${t.staff_on_duty} / ${t.active_staff}`, t.active_staff ? `load ${t.min_load}–${t.max_load} per person` : 'no active staff'),
     stat('Unfilled', short, short ? 'not enough eligible staff' : 'all slots covered', short > 0),
   );
@@ -480,7 +483,7 @@ function renderStats() {
 
 function dutyChip(slot, a) {
   const label = `${a.name} (${a.employee_code})`;
-  const cls = a.role === 'RESERVE' ? 'chip-neutral' : 'chip-regular';
+  const cls = { RESERVE: 'chip-neutral', DEPUTY: 'chip-open' }[a.role] || 'chip-regular';
   const content = [a.is_manual ? el('i', { class: 'bi bi-hand-index-thumb', title: 'Assigned by hand' }) : '', label];
   if (isPublished()) {
     return el('span', { class: `chip ${cls} me-1 mb-1 text-nowrap`, 'data-search': `${a.name} ${a.employee_code}`.toLowerCase() }, content);
@@ -497,9 +500,25 @@ function dutyChip(slot, a) {
   ]);
 }
 
-function addButton(slot, role, room = null) {
+function addButton(slot, role, room = null, centre = null) {
   if (isPublished()) return '';
-  return el('button', { type: 'button', class: 'btn btn-sm btn-link p-0 small', onclick: () => addToSlot(slot, role, room) }, [el('i', { class: 'bi bi-plus-circle me-1' }), 'Add']);
+  return el('button', { type: 'button', class: 'btn btn-sm btn-link p-0 small', onclick: () => addToSlot(slot, role, room, centre) }, [el('i', { class: 'bi bi-plus-circle me-1' }), 'Add']);
+}
+
+/** Deputy Superintendents and reserves, centre by centre. */
+function centresCell(s) {
+  return (s.centres || []).map((c) => {
+    const line = (label, list, required, role) => el('div', { class: 'd-flex flex-wrap align-items-center gap-1' }, [
+      el('span', { class: `small ${list.length < required ? 'text-danger fw-semibold' : 'text-muted'}`, style: 'min-width: 5.5rem' }, `${label} ${list.length}/${required}`),
+      ...list.map((a) => dutyChip(s, a)),
+      list.length < required || !required ? addButton(s, role, null, c.centre) : '',
+    ]);
+    return el('div', { class: 'py-1 border-bottom' }, [
+      c.centre ? el('div', { class: 'small fw-semibold' }, [c.centre, el('span', { class: 'text-muted fw-normal' }, ` · ${c.rooms} rooms · ${c.students} st.`)]) : '',
+      line('Deputy', c.deputies, c.deputy_required, 'DEPUTY'),
+      line('Reserve', c.reserves, c.reserve_required, 'RESERVE'),
+    ]);
+  });
 }
 
 /** Invigilators cell: room by room when the session has seating, else one list. */
@@ -554,7 +573,7 @@ function renderSlots() {
     return;
   }
   const rows = overview.slots.map((s) => {
-    const short = s.shortfall + s.reserve_shortfall;
+    const short = s.shortfall + s.reserve_shortfall + (s.deputy_shortfall || 0);
     return el('tr', {}, [
       el('td', { class: 'text-nowrap' }, [ddmmyyyy(s.exam_date), el('br'), el('span', { class: 'small text-muted' }, s.weekday)]),
       el('td', { class: 'text-nowrap small' }, s.time_slot_label),
@@ -567,11 +586,11 @@ function renderSlots() {
       ]),
       el('td', {}, requiredCell(s)),
       el('td', {}, invigilatorsCell(s)),
-      el('td', {}, [...s.reserves.map((a) => dutyChip(s, a)), s.reserve_required || s.reserves.length ? addButton(s, 'RESERVE') : '']),
+      el('td', {}, centresCell(s)),
       el('td', {}, short > 0 ? el('span', { class: 'chip chip-reappear' }, `${short} short`) : el('i', { class: 'bi bi-check-circle text-success' })),
     ]);
   });
-  const heads = [['Date'], ['Time'], ['Papers / Students'], ['Needed'], ['Invigilators', 'min-width: 28rem'], ['Reserves', 'min-width: 9rem'], ['']];
+  const heads = [['Date'], ['Time'], ['Papers / Students'], ['Needed'], ['Invigilators', 'min-width: 28rem'], ['Deputy Supdt. / Reserves (per centre)', 'min-width: 16rem'], ['']];
   wrap.appendChild(el('table', { class: 'table align-top mb-0' }, [
     el('thead', {}, el('tr', {}, heads.map(([h, style]) => el('th', { style }, h)))),
     el('tbody', {}, rows),
@@ -761,12 +780,13 @@ function renderLoad() {
     el('td', {}, [l.name, l.is_active ? '' : el('span', { class: 'chip chip-neutral ms-1' }, 'Inactive')]),
     el('td', { class: 'small' }, l.department_name || '—'),
     el('td', {}, String(l.invigilator)),
+    el('td', {}, String(l.deputy || 0)),
     el('td', {}, String(l.reserve)),
     el('td', {
       class: `fw-semibold${l.max_duties != null && l.total > l.max_duties ? ' text-danger' : ''}`,
       title: l.max_duties != null ? `Limit for ${l.designation}: ${l.max_duties}` : 'No limit for this designation',
     }, l.max_duties != null ? `${l.total} / ${l.max_duties}` : String(l.total)),
-    el('td', { class: 'small' }, l.duties.map((d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${d.role === 'RESERVE' ? ' (R)' : ''}`).join('; ')),
+    el('td', { class: 'small' }, l.duties.map((d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${{ RESERVE: ' (R)', DEPUTY: ' (DS)' }[d.role] || ''}${d.centre ? ` ${d.centre}` : ''}`).join('; ')),
     el('td', { class: 'text-nowrap' }, letterStatusChip(l)),
     el('td', { class: 'text-end text-nowrap' }, l.total > 0
       ? [
@@ -782,7 +802,7 @@ function renderLoad() {
       : ''),
   ]));
   wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
+    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Deputy', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows),
   ])));
 }
@@ -891,6 +911,7 @@ async function saveSettings(e) {
     students_per_invigilator: Number(f.students_per_invigilator.value),
     min_per_slot: Number(f.min_per_slot.value),
     reserve_per_slot: Number(f.reserve_per_slot.value),
+    deputy_per_centre: Number(f.deputy_per_centre.value),
     max_per_day: Number(f.max_per_day.value),
     max_duties_asst: Number(f.max_duties_asst.value),
     max_duties_assoc: Number(f.max_duties_assoc.value),
