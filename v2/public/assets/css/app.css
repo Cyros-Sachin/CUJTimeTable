@@ -113,3 +113,26 @@ body {
 @media (max-width: 360px) {
   .app-content { padding: 1rem .75rem; }
 }
+
+/* ---- Invigilation duties page ---- */
+.duty-tabs .nav-link { font-size: .9rem; }
+.tab-badge:empty { display: none; }
+.tab-badge { display: inline-block; min-width: 1.25rem; padding: 0 .35rem; margin-left: .15rem; border-radius: 999px; font-size: .7rem; line-height: 1.25rem; text-align: center; background: var(--cuj-danger); color: #fff; }
+.tab-badge.ok { background: var(--cuj-success); }
+
+.session-nav { display: flex; gap: .4rem; overflow-x: auto; padding-bottom: .35rem; }
+.session-day { flex: 0 0 auto; border: 1px solid var(--cuj-border); border-radius: 8px; padding: .25rem .35rem; background: #fff; }
+.session-day .day-label { font-size: .72rem; color: var(--cuj-muted); text-align: center; line-height: 1.2; margin-bottom: .2rem; white-space: nowrap; }
+.session-day .btn { font-size: .72rem; padding: .1rem .4rem; }
+.session-day.has-active { border-color: var(--cuj-primary); box-shadow: 0 0 0 1px var(--cuj-primary) inset; }
+
+.session-card { border: 1px solid var(--cuj-border); border-radius: 10px; padding: .75rem; margin-top: .75rem; }
+.session-card .session-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding-bottom: .5rem; margin-bottom: .5rem; border-bottom: 1px solid var(--cuj-border); }
+.centre-title { font-size: .8rem; font-weight: 600; color: var(--cuj-primary); margin: .5rem 0 .35rem; }
+.room-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: .5rem; }
+.room-card { border: 1px solid var(--cuj-border); border-radius: 8px; padding: .4rem .5rem; background: #fff; }
+.room-card.is-short { border-color: var(--cuj-danger); background: #FEF2F2; }
+.room-card .room-name { font-weight: 600; font-size: .82rem; }
+.room-card .room-meta { font-size: .72rem; color: var(--cuj-muted); }
+.room-card .room-courses { font-size: .7rem; color: var(--cuj-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.room-card .chip { font-size: .72rem; }

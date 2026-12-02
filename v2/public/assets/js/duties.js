@@ -595,26 +595,44 @@ function renderRoles() {
   );
 }
 
-/** Invigilators cell: room by room when the session has seating, else one list. */
+/** Invigilators: rooms as a card grid, centre by centre, when the session has seating; else one list. */
 function invigilatorsCell(s) {
-  if (!s.has_seating) return [...s.invigilators.map((a) => dutyChip(s, a)), addButton(s, 'INVIGILATOR')];
-  const blocks = s.rooms.map((room) => el('div', { class: 'd-flex flex-wrap align-items-start gap-1 py-1 border-bottom' }, [
-    el('div', { class: 'small me-1', style: 'min-width: 9.5rem; max-width: 14rem' }, [
-      el('span', { class: 'fw-semibold text-nowrap' }, room.room), ` · ${room.students} st. · `,
-      el('span', { class: room.shortfall ? 'text-danger fw-semibold' : 'text-muted' }, `${room.invigilators.length}/${room.required}`),
-      room.courses && room.courses.length
-        ? el('div', { class: 'text-muted', style: 'font-size: .75rem', title: room.courses.map((c) => `${c.code} ${c.name}`).join('\n') }, room.courses.map((c) => c.code).join(', '))
-        : '',
-    ]),
-    el('div', {}, [...room.invigilators.map((a) => dutyChip(s, a)), room.shortfall ? addButton(s, 'INVIGILATOR', room) : '']),
-  ]));
-  if (s.unroomed.length) {
-    blocks.push(el('div', { class: 'd-flex flex-wrap align-items-start gap-1 py-1' }, [
-      el('div', { class: 'small text-muted text-nowrap me-1', style: 'min-width: 9.5rem' }, 'No room yet'),
-      el('div', {}, s.unroomed.map((a) => dutyChip(s, a))),
-    ]));
+  if (!s.has_seating) {
+    return el('div', { class: 'd-flex flex-wrap align-items-center gap-1' }, [...s.invigilators.map((a) => dutyChip(s, a)), addButton(s, 'INVIGILATOR')]);
   }
-  return blocks;
+  const roomCard = (room) => el('div', { class: `room-card${room.shortfall ? ' is-short' : ''}` }, [
+    el('div', { class: 'd-flex justify-content-between align-items-baseline gap-2' }, [
+      el('span', { class: 'room-name text-truncate', title: room.room }, room.room),
+      el('span', { class: `small text-nowrap ${room.shortfall ? 'text-danger fw-semibold' : 'text-muted'}` }, `${room.invigilators.length}/${room.required}`),
+    ]),
+    el('div', { class: 'room-meta' }, `${room.students} students`),
+    room.courses && room.courses.length
+      ? el('div', {
+        class: 'room-courses',
+        title: room.courses.map((c) => `${c.code} ${c.name}${(c.groups || []).map((g) => `\n   ${g.program}${g.semester ? ` · Sem ${g.semester}` : ''}`).join('')}`).join('\n'),
+      }, room.courses.map((c) => c.code).join(', '))
+      : '',
+    el('div', { class: 'mt-1' }, [...room.invigilators.map((a) => dutyChip(s, a)), room.shortfall ? addButton(s, 'INVIGILATOR', room) : '']),
+  ]);
+  const byCentre = new Map();
+  s.rooms.forEach((room) => {
+    const c = room.centre || '';
+    if (!byCentre.has(c)) byCentre.set(c, []);
+    byCentre.get(c).push(room);
+  });
+  const blocks = [];
+  byCentre.forEach((rooms, centre) => {
+    const short = rooms.reduce((n, r) => n + r.shortfall, 0);
+    blocks.push(el('div', { class: 'centre-title' }, [centre || 'Rooms',
+      el('span', { class: 'text-muted fw-normal' }, ` · ${rooms.length} rooms · ${rooms.reduce((n, r) => n + r.students, 0)} students`),
+      short ? el('span', { class: 'text-danger ms-1' }, `· ${short} short`) : '']));
+    blocks.push(el('div', { class: 'room-grid' }, rooms.map(roomCard)));
+  });
+  if (s.unroomed.length) {
+    blocks.push(el('div', { class: 'centre-title' }, 'No room yet'));
+    blocks.push(el('div', {}, s.unroomed.map((a) => dutyChip(s, a))));
+  }
+  return el('div', {}, blocks);
 }
 
 function requiredCell(slot) {
@@ -678,36 +696,125 @@ function renderReappear() {
   ])));
 }
 
+// ---- Duty chart: one session at a time, picked from a date / session strip --------------
+
+const slotView = { key: null, all: false, gapsOnly: false };
+const slotKey = (s) => `${s.exam_date}|${s.time_slot_id}`;
+const slotShort = (s) => s.shortfall + s.reserve_shortfall + (s.deputy_shortfall || 0);
+const sessionShort = (s) => (isMorning(s) ? 'Morning' : 'Evening');
+const isMorning = (s) => (s.start_time ? s.start_time < '12:00' : /am/i.test((s.time_slot_label || '').split('-')[0]));
+
+/** Everyone on duty in the session, for the staff search. */
+function slotPeople(s) {
+  const people = [...(s.invigilators || []), ...(s.reserves || []), ...(s.unroomed || [])];
+  (s.rooms || []).forEach((r) => people.push(...r.invigilators));
+  (s.centres || []).forEach((c) => people.push(...(c.reserves || [])));
+  return people;
+}
+const slotMatches = (s, q) => slotPeople(s).some((a) => `${a.name} ${a.employee_code}`.toLowerCase().includes(q));
+
+function sessionNav(slots) {
+  const byDate = new Map();
+  slots.forEach((s) => {
+    if (!byDate.has(s.exam_date)) byDate.set(s.exam_date, []);
+    byDate.get(s.exam_date).push(s);
+  });
+  const days = [];
+  byDate.forEach((list, date) => {
+    const active = !slotView.all && list.some((s) => slotKey(s) === slotView.key);
+    days.push(el('div', { class: `session-day${active ? ' has-active' : ''}` }, [
+      el('div', { class: 'day-label' }, `${ddmmyyyy(date).slice(0, 5)} · ${list[0].weekday.slice(0, 3)}`),
+      el('div', { class: 'd-flex gap-1' }, list.map((s) => {
+        const short = slotShort(s);
+        const on = !slotView.all && slotKey(s) === slotView.key;
+        return el('button', {
+          type: 'button',
+          class: `btn btn-sm ${on ? 'btn-primary' : (short ? 'btn-outline-danger' : 'btn-outline-secondary')}`,
+          title: `${ddmmyyyy(s.exam_date)} ${s.time_slot_label} · ${s.total_students} students${short ? ` · ${short} short` : ''}`,
+          onclick: () => { slotView.key = slotKey(s); slotView.all = false; $('slotSearch').value = ''; renderSlots(); },
+        }, [sessionShort(s).slice(0, 3), short ? el('span', { class: 'ms-1 fw-semibold' }, `!${short}`) : '']);
+      })),
+    ]));
+  });
+
+  const idx = slots.findIndex((s) => slotKey(s) === slotView.key);
+  const go = (d) => {
+    const n = slots[idx + d];
+    if (n) { slotView.key = slotKey(n); slotView.all = false; renderSlots(); }
+  };
+  const gaps = slots.filter((s) => slotShort(s) > 0).length;
+  const toggle = (id, label, prop) => el('div', { class: 'form-check form-switch mb-0' }, [
+    el('input', {
+      type: 'checkbox', class: 'form-check-input', id, ...(slotView[prop] ? { checked: 'checked' } : {}),
+      onchange: (e) => { slotView[prop] = e.target.checked; renderSlots(); },
+    }),
+    el('label', { class: 'form-check-label small', for: id }, label),
+  ]);
+  return el('div', {}, [
+    el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
+      el('div', { class: 'btn-group btn-group-sm' }, [
+        el('button', { type: 'button', class: 'btn btn-outline-secondary', disabled: slotView.all || idx <= 0 ? 'disabled' : undefined, onclick: () => go(-1) }, [el('i', { class: 'bi bi-chevron-left' }), ' Previous']),
+        el('button', { type: 'button', class: 'btn btn-outline-secondary', disabled: slotView.all || idx >= slots.length - 1 ? 'disabled' : undefined, onclick: () => go(1) }, ['Next ', el('i', { class: 'bi bi-chevron-right' })]),
+      ]),
+      el('div', { class: 'd-flex flex-wrap align-items-center gap-3' }, [
+        el('span', { class: `small ${gaps ? 'text-danger fw-semibold' : 'text-success'}` }, gaps ? `${gaps} of ${slots.length} sessions have gaps` : `All ${slots.length} sessions covered`),
+        toggle('slotShowAll', 'Show all sessions', 'all'),
+        slotView.all ? toggle('slotGapsOnly', 'Only sessions with gaps', 'gapsOnly') : '',
+      ]),
+    ]),
+    el('div', { class: 'session-nav' }, days),
+  ]);
+}
+
+function sessionCard(s) {
+  const short = slotShort(s);
+  return el('div', { class: 'session-card' }, [
+    el('div', { class: 'session-head' }, [
+      el('div', {}, [
+        el('span', { class: 'fw-semibold' }, `${ddmmyyyy(s.exam_date)} · ${s.weekday}`),
+        el('span', { class: 'text-muted ms-2 small' }, `${sessionShort(s)} · ${s.time_slot_label}`),
+      ]),
+      el('span', { class: 'small text-muted' }, `${s.paper_count} papers · ${s.total_students} students`),
+      el('button', {
+        type: 'button', class: `btn btn-sm ${s.has_seating ? 'btn-outline-secondary' : 'btn-outline-primary'} py-0`,
+        disabled: isPublished() ? 'disabled' : undefined, onclick: () => editSeating(s),
+      }, [el('i', { class: 'bi bi-grid-3x3-gap me-1' }), s.has_seating ? `${s.rooms.length} rooms` : 'Seating']),
+      el('div', { class: 'd-flex align-items-center gap-2 small' }, [el('span', { class: 'text-muted' }, 'Invigilators needed'), requiredCell(s)]),
+      el('div', { class: 'ms-auto' }, short > 0 ? el('span', { class: 'chip chip-reappear' }, `${short} short`) : el('span', { class: 'chip chip-open' }, [el('i', { class: 'bi bi-check-circle me-1' }), 'Covered'])),
+    ]),
+    el('div', { class: 'row g-3' }, [
+      el('div', { class: 'col-12 col-xl-9' }, invigilatorsCell(s)),
+      el('div', { class: 'col-12 col-xl-3' }, [el('div', { class: 'centre-title' }, 'Deputy Supdt. / Reserves'), ...centresCell(s)]),
+    ]),
+  ]);
+}
+
 function renderSlots() {
   const wrap = $('slotsWrap');
   wrap.innerHTML = '';
-  if (!overview.slots.length) {
+  const slots = overview.slots;
+  if (!slots.length) {
     wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No exam slots in this cycle.'));
     return;
   }
-  const rows = overview.slots.map((s) => {
-    const short = s.shortfall + s.reserve_shortfall + (s.deputy_shortfall || 0);
-    return el('tr', {}, [
-      el('td', { class: 'text-nowrap' }, [ddmmyyyy(s.exam_date), el('br'), el('span', { class: 'small text-muted' }, s.weekday)]),
-      el('td', { class: 'text-nowrap small' }, s.time_slot_label),
-      el('td', { class: 'small text-nowrap' }, [
-        `${s.paper_count} / ${s.total_students}`, el('br'),
-        el('button', {
-          type: 'button', class: `btn btn-sm ${s.has_seating ? 'btn-outline-secondary' : 'btn-outline-primary'} mt-1 py-0`,
-          disabled: isPublished() ? 'disabled' : undefined, onclick: () => editSeating(s),
-        }, [el('i', { class: 'bi bi-grid-3x3-gap me-1' }), s.has_seating ? `${s.rooms.length} rooms` : 'Seating']),
-      ]),
-      el('td', {}, requiredCell(s)),
-      el('td', {}, invigilatorsCell(s)),
-      el('td', {}, centresCell(s)),
-      el('td', {}, short > 0 ? el('span', { class: 'chip chip-reappear' }, `${short} short`) : el('i', { class: 'bi bi-check-circle text-success' })),
-    ]);
-  });
-  const heads = [['Date'], ['Time'], ['Papers / Students'], ['Needed'], ['Invigilators', 'min-width: 28rem'], ['Deputy Supdt. / Reserves (per centre)', 'min-width: 16rem'], ['']];
-  wrap.appendChild(el('table', { class: 'table align-top mb-0' }, [
-    el('thead', {}, el('tr', {}, heads.map(([h, style]) => el('th', { style }, h)))),
-    el('tbody', {}, rows),
-  ]));
+  if (!slots.some((s) => slotKey(s) === slotView.key)) {
+    slotView.key = slotKey(slots.find((s) => slotShort(s) > 0) || slots[0]);
+  }
+  const q = $('slotSearch').value.trim().toLowerCase();
+  let shown;
+  let note = '';
+  if (q) {
+    shown = slots.filter((s) => slotMatches(s, q));
+    note = shown.length ? `${shown.length} session(s) with “${q}”` : `Nobody matching “${q}” is on duty.`;
+  } else if (slotView.all) {
+    shown = slotView.gapsOnly ? slots.filter((s) => slotShort(s) > 0) : slots;
+    if (!shown.length) note = 'No session has gaps.';
+  } else {
+    shown = slots.filter((s) => slotKey(s) === slotView.key);
+  }
+  wrap.append(sessionNav(slots));
+  if (note) wrap.appendChild(el('div', { class: 'small text-muted mt-2' }, note));
+  shown.forEach((s) => wrap.appendChild(sessionCard(s)));
   applySearch();
 }
 
@@ -716,6 +823,27 @@ function applySearch() {
   document.querySelectorAll('#slotsWrap [data-search]').forEach((n) => {
     n.classList.toggle('opacity-25', !!q && !n.dataset.search.includes(q));
   });
+}
+
+/** Counts on the tabs: sessions with gaps, re-appear sessions without an invigilator, missing superintendents. */
+function renderTabBadges() {
+  const set = (id, n, title) => {
+    const b = $(id);
+    b.textContent = n ? String(n) : '';
+    b.title = n ? title : '';
+  };
+  set('badge-chart', overview.slots.filter((s) => slotShort(s) > 0).length, 'sessions with gaps');
+  set('badge-reappear', (overview.reappear || []).filter((s) => !s.invigilators.length).length, 're-appear sessions without an invigilator');
+  const missing = (overview.superintendent ? 0 : 1) + (overview.centre_deputies || []).filter((c) => c.in_use && !c.deputy).length;
+  set('badge-roles', missing, 'roles not assigned');
+}
+
+/** Keep the open tab across reloads. */
+function initTabs() {
+  const saved = localStorage.getItem('duties.tab');
+  const btn = saved && document.querySelector(`#dutyTabs [data-tab="${saved}"]`);
+  if (btn) bootstrap.Tab.getOrCreateInstance(btn).show();
+  document.querySelectorAll('#dutyTabs [data-tab]').forEach((b) => b.addEventListener('shown.bs.tab', () => localStorage.setItem('duties.tab', b.dataset.tab)));
 }
 
 // ---- Emailing duty letters -------------------------------------------------------------
@@ -1076,6 +1204,7 @@ async function load() {
   renderSlots();
   renderReappear();
   renderLoad();
+  renderTabBadges();
 }
 
 async function init() {
@@ -1099,7 +1228,8 @@ async function init() {
   $('generateBtn').addEventListener('click', generate);
   $('publishBtn').addEventListener('click', togglePublish);
   $('settingsForm').addEventListener('submit', saveSettings);
-  $('slotSearch').addEventListener('input', applySearch);
+  $('slotSearch').addEventListener('input', renderSlots);
+  initTabs();
   const seatingFile = $('seatingFile');
   $('seatingUploadBtn').addEventListener('click', () => seatingFile.click());
   seatingFile.addEventListener('change', async () => {

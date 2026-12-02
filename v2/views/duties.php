@@ -15,103 +15,17 @@
 <div class="row g-3 mb-3" id="statsRow"></div>
 <div id="alertWrap"></div>
 
-<div class="row g-3 mb-3">
-  <div class="col-12 col-lg-6">
-    <form class="card-surface p-3 h-100" id="settingsForm" novalidate>
-      <h3 class="h6 fw-semibold mb-1">Rotation settings</h3>
-      <p class="small text-muted mb-3">Sessions with a seating allotment get teachers room by room. Sessions without seating use the estimate below (students &divide; ratio, at least the minimum).</p>
-      <div class="row g-2">
-        <div class="col-4">
-          <label class="form-label small" for="set_threshold">Room size limit</label>
-          <input type="number" min="1" max="1000" class="form-control form-control-sm" id="set_threshold" name="room_threshold" />
-          <div class="invalid-text" data-error-for="room_threshold"></div>
-        </div>
-        <div class="col-4">
-          <label class="form-label small" for="set_small">Teachers up to limit</label>
-          <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_small" name="per_room_small" />
-          <div class="invalid-text" data-error-for="per_room_small"></div>
-        </div>
-        <div class="col-4">
-          <label class="form-label small" for="set_large">Teachers above limit</label>
-          <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_large" name="per_room_large" />
-          <div class="invalid-text" data-error-for="per_room_large"></div>
-        </div>
-        <div class="col-12"><hr class="my-1" /></div>
-        <div class="col-6">
-          <label class="form-label small" for="set_spi">Students per invigilator (no seating)</label>
-          <input type="number" min="1" max="1000" class="form-control form-control-sm" id="set_spi" name="students_per_invigilator" />
-          <div class="invalid-text" data-error-for="students_per_invigilator"></div>
-        </div>
-        <div class="col-6">
-          <label class="form-label small" for="set_min">Minimum per session (no seating)</label>
-          <input type="number" min="0" max="500" class="form-control form-control-sm" id="set_min" name="min_per_slot" />
-          <div class="invalid-text" data-error-for="min_per_slot"></div>
-        </div>
-        <div class="col-6">
-          <label class="form-label small" for="set_reserve">Reserves per centre per session</label>
-          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve" name="reserve_per_slot" />
-          <div class="invalid-text" data-error-for="reserve_per_slot"></div>
-        </div>
-        <div class="col-6">
-          <label class="form-label small" for="set_reserve_limit">Reserve duties per person, whole exam <span class="text-muted">(0 = no limit)</span></label>
-          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve_limit" name="max_reserve_per_person" />
-          <div class="invalid-text" data-error-for="max_reserve_per_person"></div>
-        </div>
-        <div class="col-6">
-          <label class="form-label small" for="set_day">Max duties per day</label>
-          <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_day" name="max_per_day" />
-          <div class="invalid-text" data-error-for="max_per_day"></div>
-        </div>
-        <div class="col-12"><hr class="my-1" /><div class="small fw-semibold">Max duties per cycle by designation <span class="text-muted fw-normal">(0 = no limit; other designations have no limit)</span></div></div>
-        <div class="col-4">
-          <label class="form-label small" for="set_cap_asst">Assistant Professor</label>
-          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_asst" name="max_duties_asst" />
-          <div class="invalid-text" data-error-for="max_duties_asst"></div>
-        </div>
-        <div class="col-4">
-          <label class="form-label small" for="set_cap_assoc">Associate Professor</label>
-          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_assoc" name="max_duties_assoc" />
-          <div class="invalid-text" data-error-for="max_duties_assoc"></div>
-        </div>
-        <div class="col-4">
-          <label class="form-label small" for="set_cap_prof">Professor</label>
-          <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_prof" name="max_duties_prof" />
-          <div class="invalid-text" data-error-for="max_duties_prof"></div>
-        </div>
-        <div class="col-12">
-          <div class="form-check">
-            <input type="checkbox" class="form-check-input" id="set_auto_raise" name="auto_raise_caps" />
-            <label class="form-check-label small" for="set_auto_raise">When staff run out and rooms still need invigilators, raise the limits automatically: Assistant Professor first, then Associate Professor, then Professor (one duty at a time)</label>
-          </div>
-          <div class="small text-muted mt-1" id="raisedCapsNote"></div>
-        </div>
-        <div class="col-12">
-          <div class="form-check">
-            <input type="checkbox" class="form-check-input" id="set_reserve_desig" name="reserve_asst_assoc_only" />
-            <label class="form-check-label small" for="set_reserve_desig">Reserves only from Assistant and Associate Professors (no Professors as reserves)</label>
-          </div>
-        </div>
-        <div class="col-12">
-          <div class="form-check">
-            <input type="checkbox" class="form-check-input" id="set_own" name="exclude_own_department" />
-            <label class="form-check-label small" for="set_own">Don't assign staff to a slot where their own department has a paper</label>
-          </div>
-        </div>
-      </div>
-      <div class="d-flex justify-content-end mt-3">
-        <button type="submit" class="btn btn-outline-primary btn-sm" id="saveSettingsBtn">Save settings</button>
-      </div>
-    </form>
-  </div>
-  <div class="col-12 col-lg-6">
-    <div class="card-surface p-3 h-100" id="unavailWrap"></div>
-  </div>
-</div>
+<ul class="nav nav-tabs duty-tabs mb-3" id="dutyTabs" role="tablist">
+  <li class="nav-item" role="presentation"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-chart" type="button" role="tab" data-tab="chart"><i class="bi bi-grid-3x3-gap me-1"></i>Duty chart <span class="tab-badge" id="badge-chart"></span></button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-reappear" type="button" role="tab" data-tab="reappear"><i class="bi bi-arrow-repeat me-1"></i>Re-appear <span class="tab-badge" id="badge-reappear"></span></button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-load" type="button" role="tab" data-tab="load"><i class="bi bi-people me-1"></i>Staff &amp; letters</button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-roles" type="button" role="tab" data-tab="roles"><i class="bi bi-person-badge me-1"></i>Superintendents <span class="tab-badge" id="badge-roles"></span></button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-settings" type="button" role="tab" data-tab="settings"><i class="bi bi-sliders me-1"></i>Settings &amp; leave</button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attendance" type="button" role="tab" data-tab="attendance"><i class="bi bi-pen me-1"></i>Attendance sheet</button></li>
+</ul>
 
-<div class="card-surface p-3 mb-3" id="rolesWrap"></div>
-
-<div class="row g-3">
-  <div class="col-12">
+<div class="tab-content">
+  <div class="tab-pane fade show active" id="tab-chart" role="tabpanel">
     <div class="card-surface p-3">
       <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
         <h3 class="h6 fw-semibold mb-0">Duty chart</h3>
@@ -123,26 +37,131 @@
         </div>
       </div>
       <div id="seatingResult"></div>
-      <div class="table-scroll" id="slotsWrap"><div class="skeleton" style="height:320px"></div></div>
+      <div id="slotsWrap"><div class="skeleton" style="height:320px"></div></div>
+    </div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-reappear" role="tabpanel">
+    <div class="card-surface p-3" id="reappearWrap"></div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-load" role="tabpanel">
+    <div class="card-surface p-3" id="loadWrap"></div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-roles" role="tabpanel">
+    <div class="card-surface p-3" id="rolesWrap"></div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-settings" role="tabpanel">
+    <div class="row g-3">
+      <div class="col-12 col-lg-6">
+        <form class="card-surface p-3 h-100" id="settingsForm" novalidate>
+          <h3 class="h6 fw-semibold mb-1">Rotation settings</h3>
+          <p class="small text-muted mb-3">Sessions with a seating allotment get teachers room by room. Sessions without seating use the estimate below (students &divide; ratio, at least the minimum).</p>
+          <div class="row g-2">
+            <div class="col-4">
+              <label class="form-label small" for="set_threshold">Room size limit</label>
+              <input type="number" min="1" max="1000" class="form-control form-control-sm" id="set_threshold" name="room_threshold" />
+              <div class="invalid-text" data-error-for="room_threshold"></div>
+            </div>
+            <div class="col-4">
+              <label class="form-label small" for="set_small">Teachers up to limit</label>
+              <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_small" name="per_room_small" />
+              <div class="invalid-text" data-error-for="per_room_small"></div>
+            </div>
+            <div class="col-4">
+              <label class="form-label small" for="set_large">Teachers above limit</label>
+              <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_large" name="per_room_large" />
+              <div class="invalid-text" data-error-for="per_room_large"></div>
+            </div>
+            <div class="col-12"><hr class="my-1" /></div>
+            <div class="col-6">
+              <label class="form-label small" for="set_spi">Students per invigilator (no seating)</label>
+              <input type="number" min="1" max="1000" class="form-control form-control-sm" id="set_spi" name="students_per_invigilator" />
+              <div class="invalid-text" data-error-for="students_per_invigilator"></div>
+            </div>
+            <div class="col-6">
+              <label class="form-label small" for="set_min">Minimum per session (no seating)</label>
+              <input type="number" min="0" max="500" class="form-control form-control-sm" id="set_min" name="min_per_slot" />
+              <div class="invalid-text" data-error-for="min_per_slot"></div>
+            </div>
+            <div class="col-6">
+              <label class="form-label small" for="set_reserve">Reserves per centre per session</label>
+              <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve" name="reserve_per_slot" />
+              <div class="invalid-text" data-error-for="reserve_per_slot"></div>
+            </div>
+            <div class="col-6">
+              <label class="form-label small" for="set_reserve_limit">Reserve duties per person, whole exam <span class="text-muted">(0 = no limit)</span></label>
+              <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve_limit" name="max_reserve_per_person" />
+              <div class="invalid-text" data-error-for="max_reserve_per_person"></div>
+            </div>
+            <div class="col-6">
+              <label class="form-label small" for="set_day">Max duties per day</label>
+              <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_day" name="max_per_day" />
+              <div class="invalid-text" data-error-for="max_per_day"></div>
+            </div>
+            <div class="col-12"><hr class="my-1" /><div class="small fw-semibold">Max duties per cycle by designation <span class="text-muted fw-normal">(0 = no limit; other designations have no limit)</span></div></div>
+            <div class="col-4">
+              <label class="form-label small" for="set_cap_asst">Assistant Professor</label>
+              <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_asst" name="max_duties_asst" />
+              <div class="invalid-text" data-error-for="max_duties_asst"></div>
+            </div>
+            <div class="col-4">
+              <label class="form-label small" for="set_cap_assoc">Associate Professor</label>
+              <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_assoc" name="max_duties_assoc" />
+              <div class="invalid-text" data-error-for="max_duties_assoc"></div>
+            </div>
+            <div class="col-4">
+              <label class="form-label small" for="set_cap_prof">Professor</label>
+              <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_cap_prof" name="max_duties_prof" />
+              <div class="invalid-text" data-error-for="max_duties_prof"></div>
+            </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input type="checkbox" class="form-check-input" id="set_auto_raise" name="auto_raise_caps" />
+                <label class="form-check-label small" for="set_auto_raise">When staff run out and rooms still need invigilators, raise the limits automatically: Assistant Professor first, then Associate Professor, then Professor (one duty at a time)</label>
+              </div>
+              <div class="small text-muted mt-1" id="raisedCapsNote"></div>
+            </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input type="checkbox" class="form-check-input" id="set_reserve_desig" name="reserve_asst_assoc_only" />
+                <label class="form-check-label small" for="set_reserve_desig">Reserves only from Assistant and Associate Professors (no Professors as reserves)</label>
+              </div>
+            </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input type="checkbox" class="form-check-input" id="set_own" name="exclude_own_department" />
+                <label class="form-check-label small" for="set_own">Don't assign staff to a slot where their own department has a paper</label>
+              </div>
+            </div>
+          </div>
+          <div class="d-flex justify-content-end mt-3">
+            <button type="submit" class="btn btn-outline-primary btn-sm" id="saveSettingsBtn">Save settings</button>
+          </div>
+        </form>
+      </div>
+      <div class="col-12 col-lg-6">
+        <div class="card-surface p-3 h-100" id="unavailWrap"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-attendance" role="tabpanel">
+    <div class="card-surface p-3" id="attendanceWrap">
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+        <div>
+          <h3 class="h6 fw-semibold mb-1"><i class="bi bi-pen me-1"></i>Invigilator attendance sheet</h3>
+          <div class="small text-muted">One page per centre per session (and per re-appear session): rooms, courses with programme and semester, students and invigilators,
+            with space for arrival time and signature, students present / absent, copies issued, supplementary sheets, unused copies returned,
+            UFM cases, signature on relieving and remarks. Reserves and the Deputy Superintendent / Superintendent sign-off are included.</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+          <a href="#" id="attendancePdf" class="btn btn-outline-primary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>Attendance sheet (PDF)</a>
+          <a href="#" id="attendanceExcel" class="btn btn-outline-success btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Attendance sheet (Excel)</a>
+        </div>
+      </div>
     </div>
   </div>
 </div>
-
-<div class="card-surface p-3 mt-3" id="reappearWrap"></div>
-
-<div class="card-surface p-3 mt-3" id="attendanceWrap">
-  <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
-    <div>
-      <h3 class="h6 fw-semibold mb-1"><i class="bi bi-pen me-1"></i>Invigilator attendance sheet</h3>
-      <div class="small text-muted">One page per centre per session (and per re-appear session): rooms, course codes, students and invigilators,
-        with space for arrival time and signature, students present / absent, copies issued, supplementary sheets, unused copies returned,
-        UFM cases, signature on relieving and remarks. Reserves and the Deputy Superintendent / Superintendent sign-off are included.</div>
-    </div>
-    <div class="d-flex flex-wrap gap-2">
-      <a href="#" id="attendancePdf" class="btn btn-outline-primary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>Attendance sheet (PDF)</a>
-      <a href="#" id="attendanceExcel" class="btn btn-outline-success btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Attendance sheet (Excel)</a>
-    </div>
-  </div>
-</div>
-
-<div class="card-surface p-3 mt-3" id="loadWrap"></div>
