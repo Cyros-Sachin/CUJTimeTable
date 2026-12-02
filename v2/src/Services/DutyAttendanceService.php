@@ -26,7 +26,7 @@ class DutyAttendanceService
     }
 
     /**
-     * @return list<array{s:array, centre:string, rooms:list<array{room:string, codes:list<string>, students:int, invigilators:array, required:int}>,
+     * @return list<array{s:array, centre:string, rooms:list<array{room:string, codes:list<string>, lines:list<array{0:string,1:string,2:string,3:int|string}>, students:int, invigilators:array, required:int}>,
      *              reserves:array, reserve_required:int, deputy:?array, reappear:bool, unroomed:array, students:int}>
      *         in date / session order, regular sessions before the re-appear session of the same time.
      */
@@ -40,7 +40,8 @@ class DutyAttendanceService
                     $rooms = [];
                     foreach ($s['rooms'] as $r) {
                         if ($r['centre'] === $c['centre']) {
-                            $rooms[] = ['room' => $r['room'], 'codes' => array_column($r['courses'], 'code'), 'students' => (int) $r['students'],
+                            $rooms[] = ['room' => $r['room'], 'codes' => array_column($r['courses'], 'code'), 'lines' => DutyService::courseLines($r['courses']),
+                                'students' => (int) $r['students'],
                                 'invigilators' => $r['invigilators'], 'required' => (int) $r['required']];
                         }
                     }
@@ -50,14 +51,15 @@ class DutyAttendanceService
                         'reappear' => false, 'unroomed' => $ci === 0 ? $s['unroomed'] : []];
                 }
             } else {
-                $pages[] = ['when' => $when, 's' => $s, 'centre' => '', 'rooms' => [['room' => '', 'codes' => [], 'students' => (int) $s['total_students'],
+                $pages[] = ['when' => $when, 's' => $s, 'centre' => '', 'rooms' => [['room' => '', 'codes' => [], 'lines' => [], 'students' => (int) $s['total_students'],
                     'invigilators' => $s['invigilators'], 'required' => (int) $s['required']]],
                     'reserves' => $s['reserves'], 'reserve_required' => (int) $s['reserve_required'], 'deputy' => null, 'reappear' => false, 'unroomed' => []];
             }
         }
         foreach ($overview['reappear'] ?? [] as $rs) {
             $pages[] = ['when' => $rs['exam_date'] . ' ' . $rs['start_time'] . ' 1', 's' => $rs, 'centre' => DutyService::REAPPEAR_PLACE,
-                'rooms' => [['room' => '', 'codes' => array_column($rs['courses'], 'code'), 'students' => (int) $rs['total_students'],
+                'rooms' => [['room' => '', 'codes' => array_column($rs['courses'], 'code'), 'lines' => self::reappearLines($rs['papers'] ?? []),
+                    'students' => (int) $rs['total_students'],
                     'invigilators' => $rs['invigilators'], 'required' => max(1, count($rs['invigilators']))]],
                 'reserves' => [], 'reserve_required' => 0, 'deputy' => null, 'reappear' => true, 'unroomed' => []];
         }
@@ -67,6 +69,13 @@ class DutyAttendanceService
         }
         unset($p);
         return $pages;
+    }
+
+    /** Course lines for a re-appear session, from its papers (each already one programme + semester). */
+    private static function reappearLines(array $papers): array
+    {
+        return DutyService::courseLines(array_map(fn ($p) => ['code' => $p['course_code'], 'name' => $p['course_name'],
+            'groups' => [['program' => (string) $p['program'], 'semester' => $p['semester'] !== null ? (int) $p['semester'] : null]]], $papers));
     }
 
     /**
@@ -82,28 +91,28 @@ class DutyAttendanceService
         $sheet = $wb->getActiveSheet();
         $sheet->setTitle('Attendance');
 
-        $headers = ['Date', 'Day', 'Session', 'Centre', 'S.No', 'Room / Class', 'Course Codes', 'Students Allotted', 'Present', 'Absent',
+        $headers = ['Date', 'Day', 'Session', 'Centre', 'S.No', 'Room / Class', 'Course Code', 'Course Name', 'Programme', 'Sem', 'Students Allotted', 'Present', 'Absent',
             'Invigilator', 'Employee Code', 'Dept', 'Arrival Time', 'Signature', 'Copies Issued', 'Suppl. Sheets', 'Unused Copies Returned',
             'UFM Cases', 'Signature on Relieving', 'Remarks'];
-        $widths = [11, 10, 9, 13, 5, 18, 22, 9, 8, 8, 24, 13, 8, 9, 16, 9, 9, 10, 7, 16, 16];
+        $widths = [11, 10, 9, 13, 5, 18, 13, 28, 32, 5, 9, 8, 8, 24, 13, 8, 9, 16, 9, 9, 10, 7, 16, 16];
         foreach ($headers as $i => $h) {
             $sheet->setCellValue([$i + 1, 1], $h);
             $sheet->getColumnDimensionByColumn($i + 1)->setWidth($widths[$i]);
         }
-        $sheet->getStyle('A1:U1')->applyFromArray([
+        $sheet->getStyle('A1:X1')->applyFromArray([
             'font' => ['bold' => true, 'color' => ['argb' => 'FFFFFFFF']],
             'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['argb' => 'FF1E3A8A']],
             'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER, 'vertical' => Alignment::VERTICAL_CENTER, 'wrapText' => true],
         ]);
         // Hand-filled columns in a lighter blue.
-        foreach (['I1:J1', 'N1:U1'] as $range) {
+        foreach (['L1:M1', 'Q1:X1'] as $range) {
             $sheet->getStyle($range)->getFill()->getStartColor()->setARGB('FF3B5BAB');
         }
         $sheet->getRowDimension(1)->setRowHeight(32);
         $sheet->freezePane('A2');
 
         $r = 2;
-        $roomCols = ['E', 'F', 'G', 'H', 'I', 'J', 'P', 'Q', 'R', 'S', 'U']; // merged over a room's invigilator rows
+        $roomCols = ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'S', 'T', 'U', 'V', 'X']; // merged over a room's invigilator rows
         foreach (self::pages($overview) as $pi => $pg) {
             $s = $pg['s'];
             $base = [ddmmyyyy($s['exam_date']), $s['weekday'], self::sessionName($s), $pg['centre'] !== '' ? $pg['centre'] : 'All rooms'];
@@ -118,29 +127,32 @@ class DutyAttendanceService
                 }
             }
             foreach ($pg['unroomed'] as $a) {
-                $rows[] = ['sn' => ++$sn, 'room' => ['room' => 'Room not fixed', 'codes' => [], 'students' => ''], 'a' => $a, 'first' => true, 'lines' => 1, 'kind' => 'room'];
+                $rows[] = ['sn' => ++$sn, 'room' => ['room' => 'Room not fixed', 'codes' => [], 'lines' => [], 'students' => ''], 'a' => $a, 'first' => true, 'lines' => 1, 'kind' => 'room'];
             }
             $reserveLines = max(count($pg['reserves']), $pg['reserve_required']);
             for ($i = 0; $i < $reserveLines; $i++) {
-                $rows[] = ['sn' => $i + 1, 'room' => ['room' => 'Reserve', 'codes' => [], 'students' => ''], 'a' => $pg['reserves'][$i] ?? null,
+                $rows[] = ['sn' => $i + 1, 'room' => ['room' => 'Reserve', 'codes' => [], 'lines' => [], 'students' => ''], 'a' => $pg['reserves'][$i] ?? null,
                     'first' => true, 'lines' => 1, 'kind' => 'reserve'];
             }
 
             foreach ($rows as $row) {
                 $a = $row['a'];
                 $room = $row['room'];
+                $lines = $row['first'] ? ($room['lines'] ?? []) : [];
                 $sheet->fromArray(array_merge($base, [
-                    $row['first'] ? $row['sn'] : '', $row['first'] ? $room['room'] : '', $row['first'] ? implode(', ', $room['codes']) : '',
+                    $row['first'] ? $row['sn'] : '', $row['first'] ? $room['room'] : '',
+                    '', implode("\n", array_column($lines, 1)), implode("\n", array_column($lines, 2)), implode("\n", array_column($lines, 3)),
                     $row['first'] ? $room['students'] : '', '', '',
                     $a ? $a['name'] : 'NOT ASSIGNED', '', $a['department_code'] ?? '', '', '', '', '', '', '', '', '',
                 ]), null, "A{$r}", true);
-                $sheet->getCell("L{$r}")->setValueExplicit((string) ($a['employee_code'] ?? ''), DataType::TYPE_STRING);
+                $sheet->getCell("O{$r}")->setValueExplicit((string) ($a['employee_code'] ?? ''), DataType::TYPE_STRING);
+                $sheet->getCell("G{$r}")->setValueExplicit(implode("\n", array_column($lines, 0)), DataType::TYPE_STRING);
                 $sheet->getCell("F{$r}")->setValueExplicit($row['first'] ? (string) $room['room'] : '', DataType::TYPE_STRING);
                 if (!$a) {
-                    $sheet->getStyle("K{$r}")->getFont()->setBold(true)->getColor()->setARGB('FFB91C1C');
+                    $sheet->getStyle("N{$r}")->getFont()->setBold(true)->getColor()->setARGB('FFB91C1C');
                 }
                 if ($row['kind'] === 'reserve') {
-                    $sheet->getStyle("E{$r}:U{$r}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFFFF7E6');
+                    $sheet->getStyle("E{$r}:X{$r}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFFFF7E6');
                     $sheet->getStyle("F{$r}")->getFont()->setBold(true);
                 }
                 if ($row['first'] && $row['lines'] > 1) {
@@ -149,13 +161,14 @@ class DutyAttendanceService
                         $sheet->mergeCells("{$col}{$r}:{$col}{$last}");
                     }
                 }
-                $sheet->getRowDimension($r)->setRowHeight(30);
+                // Course lines sit in cells merged over the room's invigilator rows: about two text lines each.
+                $sheet->getRowDimension($r)->setRowHeight(max(30, (int) ceil(count($room['lines'] ?? []) * 26 / $row['lines'])));
                 $r++;
             }
             // Total row for the block.
-            $sheet->fromArray(array_merge($base, ['', 'Total', '', $pg['students']]), null, "A{$r}", true);
-            $sheet->getStyle("A{$r}:U{$r}")->getFont()->setBold(true);
-            $sheet->getStyle("E{$r}:U{$r}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFE2E8F0');
+            $sheet->fromArray(array_merge($base, ['', 'Total', '', '', '', '', $pg['students']]), null, "A{$r}", true);
+            $sheet->getStyle("A{$r}:X{$r}")->getFont()->setBold(true);
+            $sheet->getStyle("E{$r}:X{$r}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFE2E8F0');
             $sheet->getRowDimension($r)->setRowHeight(22);
             if ($pi % 2 === 1) {
                 $sheet->getStyle("A{$first}:D{$r}")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFEFF4FF');
@@ -165,15 +178,15 @@ class DutyAttendanceService
         }
 
         $lastRow = max(1, $r - 1);
-        $sheet->getStyle("A1:U{$lastRow}")->applyFromArray([
+        $sheet->getStyle("A1:X{$lastRow}")->applyFromArray([
             'borders' => ['allBorders' => ['borderStyle' => Border::BORDER_THIN, 'color' => ['argb' => 'FF6B7280']]],
         ]);
         if ($lastRow > 1) {
-            $sheet->getStyle("A2:U{$lastRow}")->getAlignment()->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(true);
+            $sheet->getStyle("A2:X{$lastRow}")->getAlignment()->setVertical(Alignment::VERTICAL_CENTER)->setWrapText(true);
             $sheet->getStyle("E2:E{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-            $sheet->getStyle("H2:J{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-            $sheet->getStyle("P2:S{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
-            $sheet->setAutoFilter("A1:U{$lastRow}");
+            $sheet->getStyle("J2:M{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->getStyle("S2:V{$lastRow}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+            $sheet->setAutoFilter("A1:X{$lastRow}");
         }
         $setup = $sheet->getPageSetup();
         $setup->setOrientation(PageSetup::ORIENTATION_LANDSCAPE);

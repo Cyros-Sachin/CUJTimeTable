@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
@@ -16,7 +17,8 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
  * Excel export of a duty roster, one plain row per item and sorted, so it can be read, filtered
  * and printed directly:
  *   1. Summary         one row per session (needed / assigned / short)
- *   2. Room-wise Chart one row per room (Invigilator 1, 2, ...) plus a Reserves row per centre
+ *   2. Room-wise Chart one block per room (a line per course / programme / semester, Invigilator 1, 2, ...)
+ *                      plus a Reserves row per centre
  *   3. Re-appear       one row per re-appear paper, with the session's hand-assigned invigilators
  *   4. Duty Roster     one row per duty (regular and re-appear), with contact details
  *   5. Staff Summary   one row per staff member, by designation then name
@@ -147,7 +149,9 @@ class DutyExportService
         $sheet->setAutoFilter('A1:L' . max(1, $r - 1));
     }
 
-    // 2. One row per room (and a Reserves row per centre), sorted by date, session, centre, room.
+    // 2. One block per room (and a Reserves row per centre), sorted by date, session, centre, room. A room block has
+    //    one line per course + programme + semester seated in it, ordered by semester; the room's own cells (room,
+    //    students, invigilators, remarks) are merged over its lines and a heavier rule closes each block.
     private static function chartSheet(Worksheet $sheet, array $slots): void
     {
         $sheet->setTitle('Room-wise Chart');
@@ -156,9 +160,9 @@ class DutyExportService
         foreach ($slots as $si => $s) {
             $base = [ddmmyyyy($s['exam_date']), $s['weekday'], self::session($s)];
             if (!$s['has_seating']) {
-                $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, ['', 'No seating uploaded', $s['total_students'], '']),
+                $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, ['', 'No seating uploaded', $s['total_students']]), 'lines' => [],
                     'people' => [implode('; ', array_map([self::class, 'person'], $s['invigilators']))], 'short' => $s['shortfall']];
-                $rows[] = ['band' => $si, 'reserve' => true, 'cells' => array_merge($base, ['', 'Reserves', '', '']),
+                $rows[] = ['band' => $si, 'reserve' => true, 'cells' => array_merge($base, ['', 'Reserves', '']), 'lines' => [],
                     'people' => array_map([self::class, 'person'], $s['reserves']), 'short' => $s['reserve_shortfall']];
                 $cols = max($cols, count($s['reserves']));
                 continue;
@@ -175,23 +179,23 @@ class DutyExportService
                 foreach ($byCentre[(string) $c['centre']] ?? [] as $room) {
                     $people = array_map([self::class, 'person'], $room['invigilators']);
                     $cols = max($cols, count($people), $room['required']);
-                    $rows[] = ['band' => $si, 'reserve' => false,
-                        'cells' => array_merge($base, [(string) $c['centre'], $room['room'], $room['students'], implode(', ', array_column($room['courses'], 'code'))]),
-                        'people' => $people, 'short' => $room['shortfall']];
+                    $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, [(string) $c['centre'], $room['room'], $room['students']]),
+                        'lines' => DutyService::courseLines($room['courses']), 'people' => $people, 'short' => $room['shortfall']];
                 }
                 $people = array_map([self::class, 'person'], $c['reserves']);
                 $cols = max($cols, count($people));
-                $rows[] = ['band' => $si, 'reserve' => true, 'cells' => array_merge($base, [(string) $c['centre'], 'Reserves', '', '']),
+                $rows[] = ['band' => $si, 'reserve' => true, 'cells' => array_merge($base, [(string) $c['centre'], 'Reserves', '']), 'lines' => [],
                     'people' => $people, 'short' => $c['reserve_shortfall']];
             }
             if ($s['unroomed']) {
-                $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, ['', 'Not posted to a room', '', '']),
+                $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, ['', 'Not posted to a room', '']), 'lines' => [],
                     'people' => [implode('; ', array_map([self::class, 'person'], $s['unroomed']))], 'short' => 0];
             }
         }
 
-        $headers = ['Date', 'Day', 'Session', 'Centre', 'Room', 'Students', 'Course Codes'];
-        $widths = [12, 11, 10, 12, 24, 9, 28];
+        $headers = ['Date', 'Day', 'Session', 'Centre', 'Room', 'Students', 'Course Code', 'Course Name', 'Programme', 'Sem'];
+        $widths = [12, 11, 10, 12, 24, 9, 14, 36, 44, 6];
+        $firstPerson = count($headers) + 1;
         for ($i = 1; $i <= $cols; $i++) {
             $headers[] = 'Invigilator ' . $i;
             $widths[] = 26;
@@ -199,28 +203,48 @@ class DutyExportService
         $headers[] = 'Remarks';
         $widths[] = 12;
         self::header($sheet, $headers, $widths);
-        $lastCol = $sheet->getHighestColumn();
-        $remarkCol = $lastCol;
+        $lastIdx = count($headers);
+        $lastCol = Coordinate::stringFromColumnIndex($lastIdx);
 
         $r = 2;
+        $blockEnds = [];
         foreach ($rows as $row) {
-            $people = array_pad($row['people'], $cols, '');
-            $sheet->fromArray(array_merge($row['cells'], $people, [$row['short'] > 0 ? $row['short'] . ' short' : '']), null, "A{$r}", true);
-            self::text($sheet, "E{$r}", $row['cells'][4]);
+            $lines = $row['lines'] ?: [['', '', '', '']];
+            $tail = array_merge(array_pad($row['people'], $cols, ''), [$row['short'] > 0 ? $row['short'] . ' short' : '']);
+            $start = $r;
+            foreach ($lines as $i => $line) {
+                $sheet->fromArray(array_merge($i === 0 ? $row['cells'] : array_fill(0, 6, null), $line, $i === 0 ? $tail : []), null, "A{$r}", true);
+                self::text($sheet, "G{$r}", $line[0]);
+                $r++;
+            }
+            $end = $r - 1;
+            self::text($sheet, "E{$start}", $row['cells'][4]);
+            if ($end > $start) {
+                foreach (array_merge(range(1, 6), range($firstPerson, $lastIdx)) as $ci) {
+                    $col = Coordinate::stringFromColumnIndex($ci);
+                    $sheet->mergeCells("{$col}{$start}:{$col}{$end}");
+                }
+            }
             if ($row['band'] % 2 === 1) {
-                self::fill($sheet, "A{$r}:{$lastCol}{$r}", self::BAND);
+                self::fill($sheet, "A{$start}:{$lastCol}{$end}", self::BAND);
             }
             if ($row['reserve']) {
-                self::fill($sheet, "D{$r}:{$lastCol}{$r}", self::RESERVE_FILL);
-                $sheet->getStyle("E{$r}")->getFont()->setBold(true);
+                self::fill($sheet, "D{$start}:{$lastCol}{$end}", self::RESERVE_FILL);
+                $sheet->getStyle("E{$start}")->getFont()->setBold(true);
             }
             if ($row['short'] > 0) {
-                $sheet->getStyle("{$remarkCol}{$r}")->getFont()->setBold(true)->getColor()->setARGB(self::SHORT_COLOR);
+                $sheet->getStyle("{$lastCol}{$start}")->getFont()->setBold(true)->getColor()->setARGB(self::SHORT_COLOR);
             }
-            $r++;
+            $blockEnds[] = $end;
         }
-        $sheet->getStyle('F2:F' . max(2, $r - 1))->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $last = max(2, $r - 1);
+        $sheet->getStyle("F2:F{$last}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
+        $sheet->getStyle("J2:J{$last}")->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER);
         self::finish($sheet);
+        $sheet->getStyle("A2:{$lastCol}{$last}")->getAlignment()->setVertical(Alignment::VERTICAL_CENTER);
+        foreach ($blockEnds as $e) {
+            $sheet->getStyle("A{$e}:{$lastCol}{$e}")->getBorders()->getBottom()->setBorderStyle(Border::BORDER_MEDIUM)->getColor()->setARGB('FF64748B');
+        }
     }
 
     // 3. Re-appear papers, one row each, sorted by date and session; invigilators on the session's first row.

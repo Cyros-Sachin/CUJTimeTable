@@ -495,28 +495,67 @@ class DutyService
             AND table_name = 'duty_assignments' AND column_name = 'is_reappear'")->fetchColumn() > 0;
     }
 
-    /** @return array<string,array<string,string>> course code -> course name, per "date|slotId" of the cycle */
+    /**
+     * @return array<string,array<string,array{name:string,groups:list<array{program:string,semester:int|null}>}>> course code -> name and
+     *         the programme + semester groups sitting it (regular ones; re-appear only when the code has no regular paper), per "date|slotId"
+     */
     private static function slotCourses(PDO $pdo, int $cycleId): array
     {
-        $stmt = $pdo->prepare('SELECT exam_date, time_slot_id, course_code, MIN(course_name) AS course_name FROM exam_entries WHERE exam_cycle_id = :c GROUP BY exam_date, time_slot_id, course_code');
+        $stmt = $pdo->prepare('SELECT e.exam_date, e.time_slot_id, e.course_code, e.course_name, e.semester, e.exam_type, p.name AS program
+            FROM exam_entries e LEFT JOIN programs p ON p.id = e.program_id
+            WHERE e.exam_cycle_id = :c ORDER BY e.exam_date, e.time_slot_id, e.course_code, e.course_name, e.semester, p.name');
         $stmt->execute(['c' => $cycleId]);
         $out = [];
+        $reappear = [];
         foreach ($stmt->fetchAll() as $e) {
-            $out[self::key($e['exam_date'], (int) $e['time_slot_id'])][strtoupper($e['course_code'])] = $e['course_name'];
+            $k = self::key($e['exam_date'], (int) $e['time_slot_id']);
+            $code = strtoupper($e['course_code']);
+            $out[$k][$code] ??= ['name' => (string) $e['course_name'], 'groups' => []];
+            $group = ['program' => trim((string) ($e['program'] ?? '')), 'semester' => $e['semester'] !== null ? (int) $e['semester'] : null];
+            if ($e['exam_type'] === 'REAPPEAR') {
+                if (!in_array($group, $reappear[$k][$code] ?? [], true)) {
+                    $reappear[$k][$code][] = $group;
+                }
+            } elseif (!in_array($group, $out[$k][$code]['groups'], true)) {
+                $out[$k][$code]['groups'][] = $group;
+            }
+        }
+        foreach ($reappear as $k => $codes) {
+            foreach ($codes as $code => $groups) {
+                if (!$out[$k][$code]['groups']) {
+                    $out[$k][$code]['groups'] = $groups;
+                }
+            }
         }
         return $out;
     }
 
-    /** [{code, name}] for a room's codes; codes no longer on the date sheet for that slot are dropped. */
+    /** [{code, name, groups}] for a room's codes; codes no longer on the date sheet for that slot are dropped. */
     private static function roomCourses(array $room, array $courses): array
     {
         $out = [];
         foreach ($room['course_codes'] as $code) {
             if (isset($courses[$code])) {
-                $out[] = ['code' => $code, 'name' => $courses[$code]];
+                $out[] = ['code' => $code] + $courses[$code];
             }
         }
         return $out;
+    }
+
+    /**
+     * One [code, name, programme, semester] line per programme + semester group of each course, by semester
+     * (unknown last), then course code, then programme.
+     */
+    public static function courseLines(array $courses): array
+    {
+        $lines = [];
+        foreach ($courses as $c) {
+            foreach (($c['groups'] ?? []) ?: [['program' => '', 'semester' => null]] as $g) {
+                $lines[] = [(string) $c['code'], (string) ($c['name'] ?? ''), (string) $g['program'], $g['semester'] ?? ''];
+            }
+        }
+        usort($lines, fn ($a, $b) => [$a[3] === '' ? PHP_INT_MAX : (int) $a[3], $a[0], $a[2]] <=> [$b[3] === '' ? PHP_INT_MAX : (int) $b[3], $b[0], $b[2]]);
+        return $lines;
     }
 
     private static function assignments(PDO $pdo, int $rosterId): array

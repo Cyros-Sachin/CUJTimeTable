@@ -20,6 +20,9 @@ $examTitle = mb_strtoupper($cycle['title']) . ' - ' . $cycle['month_year'];
 $person = static fn (array $a): string => '<div class="nm">' . pdf_text($a['name']) . '</div><div class="code">' . e($a['employee_code'])
     . (!empty($a['department_code']) ? ' &middot; ' . e($a['department_code']) : '') . '</div>';
 $blank = '<td class="blank"></td>';
+// One entry per course + programme + semester: "CODE Name" over "Programme - Sem N".
+$courses = static fn (array $lines): string => implode('', array_map(static fn (array $l): string => '<div class="cl"><b>' . e($l[0]) . '</b> '
+    . pdf_text($l[1]) . '<div class="pg">' . pdf_text($l[2]) . ($l[3] !== '' ? ' &middot; Sem ' . e((string) $l[3]) : '') . '</div></div>', $lines));
 ?>
 <!doctype html>
 <html lang="en">
@@ -46,7 +49,9 @@ $blank = '<td class="blank"></td>';
   table.att tbody td { height: 38px; }
   td.c { text-align: center; }
   td.rm { font-weight: bold; font-size: 7.8pt; }
-  td.crs { font-size: 6.8pt; color: #333; line-height: 1.25; }
+  td.crs { font-size: 6.6pt; color: #222; line-height: 1.2; }
+  td.crs .cl { padding: 1px 0; border-bottom: 0.3px dotted #9aa3b2; }
+  td.crs .pg { color: #555; font-size: 6pt; }
   .nm { font-weight: bold; font-size: 7.8pt; line-height: 1.2; }
   .code { color: #555; font-size: 6.6pt; line-height: 1.2; margin-top: 1px; }
   tr.tot td { background: #eef2f9; font-weight: bold; height: 22px; }
@@ -96,25 +101,25 @@ $blank = '<td class="blank"></td>';
     <thead>
       <tr>
         <th style="width:3%" rowspan="2">S.No.</th>
-        <th style="width:9%" rowspan="2">Room / Class</th>
-        <th style="width:9%" rowspan="2">Course Codes</th>
+        <th style="width:8%" rowspan="2">Room / Class</th>
+        <th style="width:20%" rowspan="2">Course / Programme / Sem</th>
         <th style="width:5%" rowspan="2">Students Allotted</th>
         <th class="fill" style="width:10%" colspan="2">Students</th>
-        <th style="width:15%" rowspan="2">Invigilator</th>
-        <th class="fill" style="width:14%" colspan="2">On Arrival</th>
-        <th class="fill" style="width:16%" colspan="3">Answer Books</th>
+        <th style="width:13%" rowspan="2">Invigilator</th>
+        <th class="fill" style="width:12%" colspan="2">On Arrival</th>
+        <th class="fill" style="width:13%" colspan="3">Answer Books</th>
         <th class="fill" style="width:4%" rowspan="2">UFM Cases</th>
-        <th class="fill" style="width:9%" rowspan="2">Signature on Relieving</th>
-        <th class="fill" style="width:6%" rowspan="2">Remarks</th>
+        <th class="fill" style="width:7%" rowspan="2">Signature on Relieving</th>
+        <th class="fill" style="width:5%" rowspan="2">Remarks</th>
       </tr>
       <tr>
         <th class="fill" style="width:5%">Present</th>
         <th class="fill" style="width:5%">Absent</th>
-        <th class="fill" style="width:5%">Time</th>
-        <th class="fill" style="width:9%">Signature</th>
-        <th class="fill" style="width:5%">Copies Issued</th>
-        <th class="fill" style="width:5%">Suppl. Sheets</th>
-        <th class="fill" style="width:6%">Unused Copies Returned</th>
+        <th class="fill" style="width:4%">Time</th>
+        <th class="fill" style="width:8%">Signature</th>
+        <th class="fill" style="width:4%">Copies Issued</th>
+        <th class="fill" style="width:4%">Suppl. Sheets</th>
+        <th class="fill" style="width:5%">Unused Copies Returned</th>
       </tr>
     </thead>
     <tbody>
@@ -128,7 +133,7 @@ $blank = '<td class="blank"></td>';
         <?php if ($i === 0): ?>
         <td class="c"<?= $span ?>><?= $sn ?></td>
         <td class="rm"<?= $span ?>><?= $room['room'] !== '' ? pdf_text($room['room']) : '' ?></td>
-        <td class="crs"<?= $span ?>><?= $room['codes'] ? e(implode(', ', $room['codes'])) : '' ?></td>
+        <td class="crs"<?= $span ?>><?= !empty($room['lines']) ? $courses($room['lines']) : ($room['codes'] ? e(implode(', ', $room['codes'])) : '') ?></td>
         <td class="c"<?= $span ?>><?= (int) $room['students'] ?></td>
         <td<?= $span ?>></td><td<?= $span ?>></td>
         <?php endif; ?>
