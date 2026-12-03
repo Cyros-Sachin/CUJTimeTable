@@ -27,6 +27,8 @@ class SeatingService
     public const COURSES_HEADER = 'Course Codes';
     /** Optional 6th column: the examination centre (building) of the room; blank = first word of the room name. */
     public const CENTRE_HEADER = 'Centre';
+    /** Optional 7th column: who sits in the room, "Programme (Sem 1): 29; Programme (Sem 3): 12". */
+    public const PROGRAMS_HEADER = 'Programmes';
     private const MAX_ROWS = 5000;
     private const MAX_SIZE = 5 * 1024 * 1024;
 
@@ -55,7 +57,7 @@ class SeatingService
         $wb->getDefaultStyle()->getFont()->setName('Arial')->setSize(10);
         $sheet = $wb->getActiveSheet();
         $sheet->setTitle('Seating');
-        self::header($sheet, [...self::HEADERS, self::COURSES_HEADER, self::CENTRE_HEADER], [14, 18, 28, 12, 40, 16]);
+        self::header($sheet, [...self::HEADERS, self::COURSES_HEADER, self::CENTRE_HEADER, self::PROGRAMS_HEADER], [14, 18, 28, 12, 40, 16, 70]);
         $sheet->getStyle('A2:A' . (self::MAX_ROWS + 1))->getNumberFormat()->setFormatCode('@');
 
         $r = 2;
@@ -66,6 +68,7 @@ class SeatingService
             $sheet->setCellValue("D{$r}", (int) $row['students']);
             $sheet->setCellValueExplicit("E{$r}", (string) $row['course_codes'], DataType::TYPE_STRING);
             $sheet->setCellValueExplicit("F{$r}", DutyService::centreOf($row['room'], $row['centre']), DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("G{$r}", DutyService::formatPrograms(DutyService::decodePrograms($row['programs'] ?? null)), DataType::TYPE_STRING);
             $r++;
         }
 
@@ -116,6 +119,7 @@ class SeatingService
             'Students: number of students seated in that room for that session (1-' . DutyService::ROOM_STUDENTS_MAX . ').',
             'Course Codes (optional): the papers written in that room, comma separated, e.g. "BVOB3G004T, UCSE0O001T". They must be papers of that date and session; the duty letters print their code and name.',
             'Centre (optional): the examination centre / building of the room, e.g. DDE, Aryabhatta. Blank = the first word of the room name ("DDE Room No. 02" -> DDE). Each centre in a session gets ' . $roster['reserve_per_slot'] . ' reserve(s) (change in Rotation settings); its Deputy Superintendent (one for the whole examination) is set on the Duties page.',
+            'Programmes (optional): who sits in the room, one programme + semester per part, separated by ";", e.g. "Integrated B.Sc (Hons) M.Sc in Botany (Sem 1): 3; Bachelor of Arts(Hons)(Social Work) (Sem 1): 2". Names as on the date sheet; the number is optional. When a course code is shared by several programmes, the room chart and attendance sheet then list only the programmes in that room.',
             "Teachers per room: up to {$roster['room_threshold']} students -> {$roster['per_room_small']}, more than {$roster['room_threshold']} -> {$roster['per_room_large']} (change in Rotation settings).",
             'Uploading replaces the seating of every date + session in the file. Sessions not in the file keep their current seating, so you can upload one day at a time.',
             'This file starts with the seating already saved, so you can edit it and upload it again.',
@@ -185,6 +189,7 @@ class SeatingService
 
         $hasCourses = strcasecmp(trim((string) $sheet->getCell([5, 1])->getValue()), self::COURSES_HEADER) === 0;
         $hasCentre = strcasecmp(trim((string) $sheet->getCell([6, 1])->getValue()), self::CENTRE_HEADER) === 0;
+        $hasPrograms = strcasecmp(trim((string) $sheet->getCell([7, 1])->getValue()), self::PROGRAMS_HEADER) === 0;
         $slots = DutyService::examSlots($cycleId);
         $slotIds = [];
         foreach (Db::conn()->query('SELECT id, label FROM time_slots')->fetchAll() as $t) {
@@ -202,6 +207,7 @@ class SeatingService
             $rawStudents = $sheet->getCell([4, $r])->getValue();
             $codes = $hasCourses ? trim((string) $sheet->getCell([5, $r])->getValue()) : '';
             $centre = $hasCentre ? trim((string) $sheet->getCell([6, $r])->getValue()) : '';
+            $programs = $hasPrograms ? DutyService::parsePrograms((string) $sheet->getCell([7, $r])->getValue()) : null;
             if (($rawDate === null || $rawDate === '') && $session === '' && $room === '' && ($rawStudents === null || $rawStudents === '')) {
                 continue;
             }
@@ -225,6 +231,10 @@ class SeatingService
                 $errors[] = ['row' => $r, 'field' => 'students', 'message' => 'Students must be a whole number from 1 to ' . DutyService::ROOM_STUDENTS_MAX];
                 $bad = true;
             }
+            if ($hasPrograms && $programs === null) {
+                $errors[] = ['row' => $r, 'field' => 'programs', 'message' => 'Programmes must look like "Programme name (Sem 1): 29; Other programme (Sem 3): 12"'];
+                $bad = true;
+            }
             if ($bad) {
                 continue;
             }
@@ -240,7 +250,7 @@ class SeatingService
             }
             $seen[$dupKey] = $r;
             $groups[$k] ??= ['exam_date' => $date, 'time_slot_id' => $slotId, 'rooms' => []];
-            $groups[$k]['rooms'][] = [$room, $students, $codes, $centre];
+            $groups[$k]['rooms'][] = [$room, $students, $codes, $centre, $programs];
         }
         if ($sheet->getHighestDataRow() > self::MAX_ROWS + 1) {
             $errors[] = ['row' => self::MAX_ROWS + 2, 'field' => 'file', 'message' => 'Too many rows (max ' . self::MAX_ROWS . ')'];
@@ -279,6 +289,29 @@ class SeatingService
                     if ($bad) {
                         $errors[] = ['row' => $seen[$k . '|' . mb_strtolower($room)], 'field' => 'course_codes',
                             'message' => 'No paper ' . implode(', ', $bad) . ' on ' . ddmmyyyy($g['exam_date']) . ' in this session'];
+                    }
+                }
+            }
+            if ($errors) {
+                throw new HttpException(422, 'UPLOAD_INVALID', count($errors) . ' row(s) failed validation', ['rows' => $errors]);
+            }
+        }
+        // Programmes must have a paper in that date + session (catches misspelt names).
+        if ($hasPrograms) {
+            $known = [];
+            $stmt = Db::conn()->prepare('SELECT DISTINCT e.exam_date, e.time_slot_id, p.name AS program, e.semester
+                FROM exam_entries e JOIN programs p ON p.id = e.program_id WHERE e.exam_cycle_id = :c');
+            $stmt->execute(['c' => $cycleId]);
+            foreach ($stmt->fetchAll() as $e) {
+                $known[$e['exam_date'] . '|' . $e['time_slot_id']][DutyService::programKey((string) $e['program'], (int) $e['semester'])] = true;
+            }
+            foreach ($groups as $k => $g) {
+                foreach ($g['rooms'] as [$room, , , , $programs]) {
+                    $bad = array_filter($programs ?? [], fn ($p) => !isset($known[$k][DutyService::programKey($p['program'], $p['semester'])]));
+                    if ($bad) {
+                        $errors[] = ['row' => $seen[$k . '|' . mb_strtolower($room)], 'field' => 'programs',
+                            'message' => 'No paper for ' . implode(', ', array_map(fn ($p) => $p['program'] . ' (Sem ' . $p['semester'] . ')', $bad))
+                                . ' on ' . ddmmyyyy($g['exam_date']) . ' in this session'];
                     }
                 }
             }

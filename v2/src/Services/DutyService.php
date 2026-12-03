@@ -420,10 +420,11 @@ class DutyService
         return $out;
     }
 
-    /** @return array<string,array<int,array{id:int,room:string,centre:string,students:int,course_codes:string[]}>> seating per "date|slotId", in seating order */
+    /** @return array<string,array<int,array{id:int,room:string,centre:string,students:int,course_codes:string[],programs:list<array{program:string,semester:int,students:?int}>}>> seating per "date|slotId", in seating order */
     private static function rooms(PDO $pdo, int $rosterId): array
     {
-        $stmt = $pdo->prepare('SELECT id, exam_date, time_slot_id, room, centre, students, course_codes FROM duty_rooms WHERE roster_id = :r ORDER BY exam_date, time_slot_id, sort_order, id');
+        $programs = self::hasProgramsColumn($pdo) ? 'programs' : 'NULL AS programs';
+        $stmt = $pdo->prepare("SELECT id, exam_date, time_slot_id, room, centre, students, course_codes, {$programs} FROM duty_rooms WHERE roster_id = :r ORDER BY exam_date, time_slot_id, sort_order, id");
         $stmt->execute(['r' => $rosterId]);
         $out = [];
         foreach ($stmt->fetchAll() as $r) {
@@ -431,9 +432,71 @@ class DutyService
                 'id' => (int) $r['id'], 'room' => $r['room'], 'students' => (int) $r['students'],
                 'centre' => self::centreOf($r['room'], $r['centre']),
                 'course_codes' => self::splitCodes((string) $r['course_codes']),
+                'programs' => self::decodePrograms($r['programs']),
             ];
         }
         return $out;
+    }
+
+    /** True once migration 017 (duty_rooms.programs) has run. */
+    private static function hasProgramsColumn(PDO $pdo): bool
+    {
+        static $has = null;
+        return $has ??= (int) $pdo->query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+            AND table_name = 'duty_rooms' AND column_name = 'programs'")->fetchColumn() > 0;
+    }
+
+    /** Programme name as a comparison key: case and spacing ignored. */
+    public static function programKey(string $program, ?int $semester): string
+    {
+        return mb_strtolower((string) preg_replace('/\s+/u', ' ', trim($program))) . '|' . (int) $semester;
+    }
+
+    /** @return list<array{program:string,semester:int,students:?int}> */
+    public static function decodePrograms(?string $json): array
+    {
+        $list = $json !== null && $json !== '' ? json_decode($json, true) : null;
+        if (!is_array($list)) {
+            return [];
+        }
+        $out = [];
+        foreach ($list as $p) {
+            if (is_array($p) && trim((string) ($p['program'] ?? '')) !== '') {
+                $out[] = ['program' => trim((string) $p['program']), 'semester' => (int) ($p['semester'] ?? 0),
+                    'students' => isset($p['students']) && $p['students'] !== null ? (int) $p['students'] : null];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * "Integrated B.Sc (Hons) M.Sc in Botany (Sem 1): 3; Bachelor of Arts(Hons)(Social Work) (Sem 1): 2"
+     * -> [{program, semester, students}]. The student count is optional. Returns null when a part is not
+     * in that form.
+     *
+     * @return list<array{program:string,semester:int,students:?int}>|null
+     */
+    public static function parsePrograms(string $raw): ?array
+    {
+        $out = [];
+        foreach (preg_split('/[;\r\n]+/u', $raw) ?: [] as $part) {
+            $part = trim((string) preg_replace('/\s+/u', ' ', $part));
+            if ($part === '') {
+                continue;
+            }
+            if (!preg_match('/^(.+?)\s*\(\s*sem(?:ester)?\.?\s*(\d{1,2})\s*\)\s*(?::\s*(\d+))?$/iu', $part, $m)) {
+                return null;
+            }
+            $out[] = ['program' => trim($m[1]), 'semester' => (int) $m[2], 'students' => isset($m[3]) && $m[3] !== '' ? (int) $m[3] : null];
+        }
+        return $out;
+    }
+
+    /** [{program, semester, students}] -> the text form parsePrograms() reads. */
+    public static function formatPrograms(array $programs): string
+    {
+        return implode('; ', array_map(static fn ($p) => $p['program'] . ' (Sem ' . (int) $p['semester'] . ')'
+            . ($p['students'] !== null ? ': ' . (int) $p['students'] : ''), $programs));
     }
 
     /**
@@ -530,13 +593,28 @@ class DutyService
         return $out;
     }
 
-    /** [{code, name, groups}] for a room's codes; codes no longer on the date sheet for that slot are dropped. */
+    /**
+     * [{code, name, groups}] for a room's codes; codes no longer on the date sheet for that slot are dropped.
+     * When the seating names the programmes in the room, a shared code lists only those programmes
+     * (all of them if none of its programmes is named, so a code is never left without one).
+     */
     private static function roomCourses(array $room, array $courses): array
     {
+        $inRoom = [];
+        foreach ($room['programs'] ?? [] as $p) {
+            $inRoom[self::programKey($p['program'], $p['semester'])] = true;
+        }
         $out = [];
         foreach ($room['course_codes'] as $code) {
             if (isset($courses[$code])) {
-                $out[] = ['code' => $code] + $courses[$code];
+                $c = ['code' => $code] + $courses[$code];
+                if ($inRoom) {
+                    $mine = array_values(array_filter($c['groups'], fn ($g) => isset($inRoom[self::programKey($g['program'], $g['semester'])])));
+                    if ($mine) {
+                        $c['groups'] = $mine;
+                    }
+                }
+                $out[] = $c;
             }
         }
         return $out;
@@ -884,8 +962,10 @@ class DutyService
 
     /**
      * Replace the seating of several slots at once (one transaction).
-     * $seating: list of [exam_date, time_slot_id, rooms => [[room, students, ?course codes], ...]]. Course codes
-     * are optional and must be papers of that date + session. An empty room list
+     * $seating: list of [exam_date, time_slot_id, rooms => [[room, students, ?course codes, ?centre, ?programmes], ...]].
+     * Course codes are optional and must be papers of that date + session. Programmes ([{program, semester,
+     * students}], see parsePrograms) say who sits in the room; null keeps a kept room's programmes as they
+     * are (the Duties page does not edit them), [] clears them. An empty room list
      * clears that slot's seating. Rooms whose name is unchanged keep their id, so invigilators already
      * posted there stay posted; removed rooms release their invigilators (room_id -> NULL).
      *
@@ -906,6 +986,7 @@ class DutyService
             );
             $upd = $pdo->prepare('UPDATE duty_rooms SET students = :students, course_codes = :codes, sort_order = :o, room = :room, centre = :centre WHERE id = :id');
             $del = $pdo->prepare('DELETE FROM duty_rooms WHERE id = :id');
+            $setPrograms = self::hasProgramsColumn($pdo) ? $pdo->prepare('UPDATE duty_rooms SET programs = :p WHERE id = :id') : null;
             $roomCount = 0;
             foreach ($seating as $entry) {
                 $k = self::key($entry['exam_date'], (int) $entry['time_slot_id']);
@@ -941,6 +1022,10 @@ class DutyService
                         $ins->execute(['r' => $roster['id'], 'd' => $entry['exam_date'], 's' => (int) $entry['time_slot_id'], 'room' => $room, 'centre' => $centre, 'students' => $students, 'codes' => $codeText, 'o' => $i]);
                         $keep[$lk] = (int) $pdo->lastInsertId();
                     }
+                    $programs = $spec[4] ?? null;
+                    if ($setPrograms && is_array($programs)) {
+                        $setPrograms->execute(['p' => $programs ? json_encode(array_values($programs), JSON_UNESCAPED_UNICODE) : null, 'id' => $keep[$lk]]);
+                    }
                     $roomCount++;
                 }
                 foreach ($current as $lk => $id) {
@@ -959,7 +1044,8 @@ class DutyService
         $pdo = Db::conn();
         $roster = self::roster($cycleId, $pdo);
         $stmt = $pdo->prepare(
-            'SELECT r.exam_date, t.label AS time_slot_label, r.room, r.centre, r.students, r.course_codes
+            'SELECT r.exam_date, t.label AS time_slot_label, r.room, r.centre, r.students, r.course_codes, '
+                . (self::hasProgramsColumn($pdo) ? 'r.programs' : 'NULL AS programs') . '
              FROM duty_rooms r JOIN time_slots t ON t.id = r.time_slot_id
              WHERE r.roster_id = :r ORDER BY r.exam_date, t.start_time, r.sort_order, r.id'
         );
