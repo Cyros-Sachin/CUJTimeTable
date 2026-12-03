@@ -82,7 +82,7 @@ function ensureModal() {
       el('div', { class: 'mb-3' }, [
         el('label', { class: 'form-label', for: 'pdfOptSerial' }, 'Serial Number'),
         serialInput,
-        el('div', { class: 'form-text' }, 'Printed as the full reference number at the top-left. Leave blank to use CUJ/Exam/Datesheet/<year>/.'),
+        el('div', { class: 'form-text' }, 'Printed as the full reference number at the top-left. Leave blank to use CUJ/Exam/Datesheet/<year>/. Duty letters: each letter gets the next number (…/101, …/102, …), and a person keeps their number once the roster is published.'),
       ]),
       el('div', { class: 'mb-3' }, [
         el('label', { class: 'form-label', for: 'pdfOptTag' }, 'Header word'),

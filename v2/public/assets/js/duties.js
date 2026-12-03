@@ -889,7 +889,7 @@ function openEmailDialog(single = null) {
   let saved = {};
   try { saved = JSON.parse(sessionStorage.getItem('pdfOptions') || '{}'); } catch { saved = {}; }
 
-  const serial = el('input', { type: 'text', class: 'form-control form-control-sm', maxlength: '60', placeholder: 'Optional, e.g. CUJ/Exam/Invigilation/2026/12' });
+  const serial = el('input', { type: 'text', class: 'form-control form-control-sm', maxlength: '60', placeholder: 'Optional starting serial, e.g. CUJ/Exam/Invigilation/2026/101 (each letter gets the next number)' });
   serial.value = saved.serial || '';
   const note = el('textarea', { class: 'form-control form-control-sm', rows: '2', maxlength: '2000', placeholder: 'Optional, printed at the end of the letter' });
   note.value = saved.note || '';

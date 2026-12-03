@@ -14,6 +14,59 @@ use App\Core\HttpException;
  */
 class DutyLetterMailService
 {
+    /**
+     * Letter serials for $staffIds (in letter order), from the typed starting serial $start, e.g.
+     * "CUJ/Exam/Invigilation/2026/101" -> .../101, .../102, ... A person who already has a serial with the
+     * same prefix keeps it; everyone else gets the next number after max(start - 1, highest used). A serial
+     * without trailing digits is the same on every letter. Saved only when $save (a published roster), so
+     * draft downloads do not use numbers up.
+     *
+     * @param list<int> $staffIds
+     * @return array<int,string> staff id => serial ([] when no serial was typed)
+     */
+    public static function assignSerials(int $rosterId, array $staffIds, ?string $start, bool $save): array
+    {
+        $start = trim((string) $start);
+        if ($start === '' || !$staffIds) {
+            return [];
+        }
+        if (!preg_match('/^(.*?)(\d+)$/u', $start, $m)) {
+            return array_fill_keys($staffIds, $start);
+        }
+        [$prefix, $digits] = [$m[1], $m[2]];
+        $first = (int) $digits;
+        $width = strlen($digits);
+        $format = static fn (int $n): string => $prefix . str_pad((string) $n, $width, '0', STR_PAD_LEFT);
+
+        return Db::transaction(function (\PDO $pdo) use ($rosterId, $staffIds, $prefix, $first, $format, $save) {
+            $pdo->prepare('SELECT id FROM duty_rosters WHERE id = :r FOR UPDATE')->execute(['r' => $rosterId]); // one assigner at a time
+            $stmt = $pdo->prepare('SELECT staff_id, serial, number FROM duty_letter_serials WHERE roster_id = :r AND prefix = :p');
+            $stmt->execute(['r' => $rosterId, 'p' => $prefix]);
+            $have = [];
+            $max = 0;
+            foreach ($stmt->fetchAll() as $row) {
+                $have[(int) $row['staff_id']] = $row['serial'];
+                $max = max($max, (int) $row['number']);
+            }
+            $next = max($first, $max + 1);
+            $save = $save ? $pdo->prepare(
+                'INSERT INTO duty_letter_serials (roster_id, staff_id, serial, prefix, number) VALUES (:r, :s, :serial, :p, :n)
+                 ON DUPLICATE KEY UPDATE serial = VALUES(serial), prefix = VALUES(prefix), number = VALUES(number), assigned_at = CURRENT_TIMESTAMP'
+            ) : null;
+            $out = [];
+            foreach ($staffIds as $sid) {
+                if (isset($have[$sid])) {
+                    $out[$sid] = $have[$sid];
+                    continue;
+                }
+                $out[$sid] = $format($next);
+                $save?->execute(['r' => $rosterId, 's' => $sid, 'serial' => $out[$sid], 'p' => $prefix, 'n' => $next]);
+                $next++;
+            }
+            return $out;
+        });
+    }
+
     /** Fingerprint of one staff_load row's duties (date, slot, role, room). */
     public static function dutiesHash(array $person): string
     {
@@ -111,6 +164,7 @@ class DutyLetterMailService
             throw new HttpException(422, 'NO_EMAIL', "{$person['name']} has no valid email address. Add it in Admin > Duty Staff.");
         }
 
+        $extras['serials'] = self::assignSerials((int) $overview['roster']['id'], [$staffId], $extras['serial'] ?? null, true);
         $pdf = PdfService::renderDutyLettersPdf($overview, [$person], $extras);
         $msg = self::message($overview['cycle'], $person);
         $file = 'Duty_Letter_' . preg_replace('/[^a-z0-9]+/i', '_', $person['employee_code']) . '.pdf';

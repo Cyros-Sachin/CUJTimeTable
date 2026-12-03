@@ -378,6 +378,9 @@ class DutyController
             throw new HttpException(404, 'NOT_FOUND', 'This staff member has no duties in this roster');
         }
         $extras = pdf_extras($user, $request->query);
+        // Each letter gets its own serial counting up from the typed one; kept once the roster is published.
+        $extras['serials'] = \App\Services\DutyLetterMailService::assignSerials((int) $overview['roster']['id'],
+            array_column($staff, 'staff_id'), $extras['serial'], $overview['roster']['status'] === 'PUBLISHED');
         $pdf = PdfService::renderDutyLettersPdf($overview, $staff, $extras);
         AuditService::log((int) $user['id'], 'DUTY_EXPORT_LETTERS', 'duty_rosters', (string) $overview['roster']['id'], ['staff' => count($staff), 'serial' => $extras['serial']], $request->ip);
         $name = count($staff) === 1
