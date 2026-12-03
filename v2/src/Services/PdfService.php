@@ -225,6 +225,7 @@ class PdfService
                 'person' => $person,
                 'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
                 'serial' => $extras['serials'][$person['staff_id']] ?? ($extras['serial'] ?? null),
+                'tag' => $extras['tag'] ?? null,
                 'note' => $extras['note'] ?? null,
             ]));
         }

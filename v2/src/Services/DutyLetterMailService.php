@@ -166,7 +166,7 @@ class DutyLetterMailService
 
         $extras['serials'] = self::assignSerials((int) $overview['roster']['id'], [$staffId], $extras['serial'] ?? null, true);
         $pdf = PdfService::renderDutyLettersPdf($overview, [$person], $extras);
-        $msg = self::message($overview['cycle'], $person);
+        $msg = self::message($overview['cycle'], $person, $extras['tag'] ?? null);
         $file = 'Duty_Letter_' . preg_replace('/[^a-z0-9]+/i', '_', $person['employee_code']) . '.pdf';
         $result = Mailer::send($email, $msg['subject'], $msg['text'], $msg['html'], [
             ['name' => $file, 'type' => 'application/pdf', 'content' => $pdf],
@@ -185,7 +185,7 @@ class DutyLetterMailService
     }
 
     /** @return array{subject:string,text:string,html:string} */
-    private static function message(array $cycle, array $person): array
+    private static function message(array $cycle, array $person, ?string $tag = null): array
     {
         $exam = $cycle['title'] . ' - ' . $cycle['month_year'];
         $e = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
@@ -242,6 +242,12 @@ class DutyLetterMailService
             . '<p>Your duty letter is attached.</p>'
             . '<p style="color:#6b7280">Examination Cell, Central University of Jammu</p></div>';
 
-        return ['subject' => "Examination duty letter - {$exam}", 'text' => $text, 'html' => $html];
+        $tag = trim((string) $tag);
+        $subject = ($tag !== '' ? "{$tag}: " : '') . "Examination duty letter - {$exam}";
+        if ($tag !== '') {
+            $text = "This is the {$tag} duty letter; it replaces the one sent earlier.\n\n" . $text;
+            $html = '<p style="font-family:Arial,sans-serif;font-weight:bold">This is the ' . $e($tag) . ' duty letter; it replaces the one sent earlier.</p>' . $html;
+        }
+        return ['subject' => $subject, 'text' => $text, 'html' => $html];
     }
 }

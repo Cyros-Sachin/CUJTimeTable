@@ -10,6 +10,7 @@
 /** @var string|null $note */
 
 $serial = $serial ?? null;
+$tag = $tag ?? null;
 $note = $note ?? null;
 $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
 ?>
@@ -68,6 +69,9 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
       <td style="text-align:right"><?= e(long_date($issuedOn)) ?></td>
     </tr>
   </table>
+  <?php if ($tag !== null && $tag !== ''): ?>
+  <div style="text-align:center; font-weight:bold; font-size:13px; margin:4px 0 2px;">(<?= pdf_text($tag) ?>)</div>
+  <?php endif; ?>
 
   <div class="to-block">
     <div>To</div>
