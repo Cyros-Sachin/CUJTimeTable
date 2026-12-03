@@ -37,6 +37,7 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
   table.duties tr.duty-course td { text-align: left; font-size: 11.5px; padding: 3px 6px 4px; background: #f8fafc; }
   table.duties tr.duty-course td.lbl { font-weight: bold; background: #eef2f7; font-size: 10.5px; text-align: center; }
   table.duties tr.duty-course td.codes { text-align: center; }
+  table.duties tr.duty-course .pgc { margin-top: 3px; font-size: 10.5px; color: #333; }
   table.duties tr { page-break-inside: avoid; }
   .muted { color: #555; font-style: italic; }
   ol.instructions { margin: 4px 0 0 18px; padding: 0; font-size: 12px; line-height: 1.5; }
@@ -147,6 +148,9 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
         <td colspan="2">
           <?php if (!empty($d['courses'])): ?>
             <?= implode('<br />', array_map(static fn ($c) => pdf_text($c['name']), $d['courses'])) ?>
+            <?php $pc = \App\Services\DutyService::programCounts($d['room_programs'] ?? []); if ($pc): ?>
+            <div class="pgc"><b>Students:</b> <?= implode('; ', array_map('pdf_text', $pc)) ?><?php if ($d['room_students'] !== null): ?> &middot; <b>Total: <?= (int) $d['room_students'] ?></b><?php endif; ?></div>
+            <?php endif; ?>
           <?php elseif ($d['role'] === 'RESERVE'): ?>
             Reserve
           <?php else: ?>

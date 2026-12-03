@@ -664,15 +664,40 @@ class DutyService
     }
 
     /**
-     * One [code, name, programme, semester] line per programme + semester group of each course, by semester
+     * "Programme (Sem 5): 25" lines of a room, from its seating programmes that have a count; [] if none.
+     *
+     * @return list<string>
+     */
+    public static function programCounts(array $programs): array
+    {
+        $out = [];
+        foreach ($programs as $p) {
+            if ($p['students'] !== null) {
+                $out[] = $p['program'] . ($p['semester'] ? ' (Sem ' . (int) $p['semester'] . ')' : '') . ': ' . (int) $p['students'];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * One [code, name, programme, semester, students] line per programme + semester group (students = that
+     * programme's students in the room, or '' when not known) of each course, by semester
      * (unknown last), then course code, then programme.
      */
-    public static function courseLines(array $courses): array
+    public static function courseLines(array $courses, array $programs = []): array
     {
+        // Students of each programme + semester in the room (seating "Programmes" column), when known.
+        $count = [];
+        foreach ($programs as $p) {
+            if ($p['students'] !== null) {
+                $count[self::programKey($p['program'], $p['semester'])] = (int) $p['students'];
+            }
+        }
         $lines = [];
         foreach ($courses as $c) {
             foreach (($c['groups'] ?? []) ?: [['program' => '', 'semester' => null]] as $g) {
-                $lines[] = [(string) $c['code'], (string) ($c['name'] ?? ''), (string) $g['program'], $g['semester'] ?? ''];
+                $n = $g['students'] ?? ($count[self::programKey((string) $g['program'], $g['semester'])] ?? '');
+                $lines[] = [(string) $c['code'], (string) ($c['name'] ?? ''), (string) $g['program'], $g['semester'] ?? '', $n];
             }
         }
         usort($lines, fn ($a, $b) => [$a[3] === '' ? PHP_INT_MAX : (int) $a[3], $a[0], $a[2]] <=> [$b[3] === '' ? PHP_INT_MAX : (int) $b[3], $b[0], $b[2]]);
@@ -919,6 +944,8 @@ class DutyService
                 'floor' => $a['is_reappear'] ? null : ($a['room_floor'] ?? null),
                 'centre' => $a['is_reappear'] ? $reCentre : ($a['role'] === 'INVIGILATOR' ? null : $a['centre']),
                 'courses' => $a['is_reappear'] ? $sess['courses'] : ($a['room_id'] !== null ? ($roomById[$a['room_id']]['courses'] ?? []) : []),
+                'room_students' => !$a['is_reappear'] && $a['room_id'] !== null ? ($roomById[$a['room_id']]['students'] ?? null) : null,
+                'room_programs' => !$a['is_reappear'] && $a['room_id'] !== null ? ($roomById[$a['room_id']]['programs'] ?? []) : [],
                 'reappear' => (bool) $a['is_reappear'],
             ];
             unset($l);

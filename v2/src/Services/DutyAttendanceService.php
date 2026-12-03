@@ -40,7 +40,7 @@ class DutyAttendanceService
                     $rooms = [];
                     foreach ($s['rooms'] as $r) {
                         if ($r['centre'] === $c['centre']) {
-                            $rooms[] = ['room' => $r['room'], 'floor' => (string) ($r['floor'] ?? ''), 'codes' => array_column($r['courses'], 'code'), 'lines' => DutyService::courseLines($r['courses']),
+                            $rooms[] = ['room' => $r['room'], 'floor' => (string) ($r['floor'] ?? ''), 'codes' => array_column($r['courses'], 'code'), 'lines' => DutyService::courseLines($r['courses'], $r['programs'] ?? []),
                                 'students' => (int) $r['students'],
                                 'invigilators' => $r['invigilators'], 'required' => (int) $r['required']];
                         }
@@ -75,7 +75,8 @@ class DutyAttendanceService
     private static function reappearLines(array $papers): array
     {
         return DutyService::courseLines(array_map(fn ($p) => ['code' => $p['course_code'], 'name' => $p['course_name'],
-            'groups' => [['program' => (string) $p['program'], 'semester' => $p['semester'] !== null ? (int) $p['semester'] : null]]], $papers));
+            'groups' => [['program' => (string) $p['program'], 'semester' => $p['semester'] !== null ? (int) $p['semester'] : null,
+                'students' => isset($p['students']) ? (int) $p['students'] : '']]], $papers));
     }
 
     /**
@@ -141,7 +142,7 @@ class DutyAttendanceService
                 $lines = $row['first'] ? ($room['lines'] ?? []) : [];
                 $sheet->fromArray(array_merge($base, [
                     $row['first'] ? $row['sn'] : '', $row['first'] ? DutyService::roomWithFloor((string) $room['room'], $room['floor'] ?? null, "\n") : '',
-                    '', implode("\n", array_column($lines, 1)), implode("\n", array_column($lines, 2)), implode("\n", array_column($lines, 3)),
+                    '', implode("\n", array_column($lines, 1)), implode("\n", array_map(fn ($l) => $l[2] . (($l[4] ?? '') !== '' ? ' (' . $l[4] . ')' : ''), $lines)), implode("\n", array_column($lines, 3)),
                     $row['first'] ? $room['students'] : '', '', '',
                     $a ? $a['name'] : 'NOT ASSIGNED', '', $a['department_code'] ?? '', '', '', '', '', '', '', '', '',
                 ]), null, "A{$r}", true);

@@ -22,7 +22,8 @@ $person = static fn (array $a): string => '<div class="nm">' . pdf_text($a['name
 $blank = '<td class="blank"></td>';
 // One entry per course + programme + semester: "CODE Name" over "Programme - Sem N".
 $courses = static fn (array $lines): string => implode('', array_map(static fn (array $l): string => '<div class="cl"><b>' . e($l[0]) . '</b> '
-    . pdf_text($l[1]) . '<div class="pg">' . pdf_text($l[2]) . ($l[3] !== '' ? ' &middot; Sem ' . e((string) $l[3]) : '') . '</div></div>', $lines));
+    . pdf_text($l[1]) . '<div class="pg">' . pdf_text($l[2]) . ($l[3] !== '' ? ' &middot; Sem ' . e((string) $l[3]) : '')
+    . (($l[4] ?? '') !== '' ? ' &middot; <b>' . (int) $l[4] . ' students</b>' : '') . '</div></div>', $lines));
 ?>
 <!doctype html>
 <html lang="en">

@@ -180,7 +180,8 @@ class DutyExportService
                     $people = array_map([self::class, 'person'], $room['invigilators']);
                     $cols = max($cols, count($people), $room['required']);
                     $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, [(string) $c['centre'], DutyService::roomWithFloor((string) $room['room'], $room['floor'] ?? null, "\n"), $room['students']]),
-                        'lines' => DutyService::courseLines($room['courses']), 'people' => $people, 'short' => $room['shortfall']];
+                        'lines' => array_map(fn ($l) => [$l[0], $l[1], $l[2] . ($l[4] !== '' ? ' (' . $l[4] . ')' : ''), $l[3]],
+                            DutyService::courseLines($room['courses'], $room['programs'] ?? [])), 'people' => $people, 'short' => $room['shortfall']];
                 }
                 $people = array_map([self::class, 'person'], $c['reserves']);
                 $cols = max($cols, count($people));
