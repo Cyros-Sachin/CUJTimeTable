@@ -13,6 +13,7 @@ use App\Services\AuditService;
 use App\Services\DutyAttendanceService;
 use App\Services\DutyExportService;
 use App\Services\DutyLetterMailService;
+use App\Services\DutyLetterReportService;
 use App\Services\DutyService;
 use App\Services\PdfService;
 use App\Services\SeatingService;
@@ -325,6 +326,23 @@ class DutyController
         }
         header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         header('Content-Disposition: attachment; filename="CUJ_Invigilation_Duties_' . self::fileLabel($overview['cycle']) . '.xlsx"');
+        header('Cache-Control: no-store');
+        $writer->save('php://output');
+        exit;
+    }
+
+    /** Excel report of the duty letter emails: summary, each person's status, every send attempt. */
+    public function letterEmailReport(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = DutyLetterMailService::annotate(self::overviewWithDuties($request));
+        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx(DutyLetterReportService::workbook($overview));
+        AuditService::log((int) $user['id'], 'DUTY_EXPORT_EMAIL_REPORT', 'duty_rosters', (string) $overview['roster']['id'], null, $request->ip);
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="CUJ_Duty_Letter_Emails_' . self::fileLabel($overview['cycle']) . '_' . date('Ymd_Hi') . '.xlsx"');
         header('Cache-Control: no-store');
         $writer->save('php://output');
         exit;
