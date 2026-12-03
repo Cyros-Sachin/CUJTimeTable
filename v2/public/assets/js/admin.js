@@ -48,11 +48,14 @@ function importCard({ resource, label, onImported }) {
     try {
       const res = await apiUpload(`/admin/${resource}/import`, fd);
       const d = res.data;
-      const skippedNote = d.skipped ? `; ${d.skipped} already exist${dryRun ? ' and will be skipped' : 'ed'}` : '';
+      const updatedNote = d.updated ? `; ${d.updated} existing ${dryRun ? 'will be updated' : 'updated'}` : '';
+      const skippedNote = d.skipped
+        ? (d.updated !== undefined ? `; ${d.skipped} already up to date` : `; ${d.skipped} already exist${dryRun ? ' and will be skipped' : 'ed'}`)
+        : '';
       if (dryRun) {
-        result.appendChild(el('p', { class: 'text-success small mb-0' }, `${d.valid} new ${label} ready to add${skippedNote}.`));
+        result.appendChild(el('p', { class: 'text-success small mb-0' }, `${d.valid} new ${label} ready to add${updatedNote}${skippedNote}.`));
       } else {
-        toast(`${d.inserted} ${label} added${skippedNote}`);
+        toast(`${d.inserted} ${label} added${updatedNote}${skippedNote}`);
         file = null;
         input.value = '';
         fileName.textContent = '';

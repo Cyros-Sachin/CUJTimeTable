@@ -186,7 +186,7 @@ class MasterImportService
             'Department: pick from the dropdown (the department code is also accepted). Leave blank for staff outside any department.',
             'Designation: optional, e.g. Assistant Professor (up to 100 characters).',
             'Email / Phone: optional contact details printed on duty letters.',
-            'Staff whose employee code already exists are skipped.',
+            'Staff whose employee code already exists are updated from the file (name, department, designation, email, phone); a blank cell keeps the saved value.',
         ]);
         $wb->setActiveSheetIndex(0);
         return $wb;
@@ -492,12 +492,13 @@ class MasterImportService
             $deptLookup[mb_strtolower($d['name'])] = $d;
         }
         $codes = [];
-        foreach ($pdo->query('SELECT employee_code FROM staff')->fetchAll() as $s) {
-            $codes[mb_strtolower($s['employee_code'])] = true;
+        foreach ($pdo->query('SELECT id, employee_code, name, department_id, designation, email, phone FROM staff')->fetchAll() as $s) {
+            $codes[mb_strtolower($s['employee_code'])] = $s;
         }
 
         $errors = [];
         $toInsert = [];
+        $toUpdate = [];
         $skipped = 0;
         $seen = [];
         foreach ($raw as $item) {
@@ -539,7 +540,22 @@ class MasterImportService
             }
             $seen[$key] = true;
             if (isset($codes[$key])) {
-                $skipped++;
+                // Existing staff: updated from the file; a blank department / designation / email / phone keeps the saved one.
+                $cur = $codes[$key];
+                $old = ['name' => (string) $cur['name'], 'department_id' => $cur['department_id'] !== null ? (int) $cur['department_id'] : null,
+                    'designation' => $cur['designation'], 'email' => $cur['email'], 'phone' => $cur['phone']];
+                $new = [
+                    'name' => $name,
+                    'department_id' => $dept ? (int) $dept['id'] : $old['department_id'],
+                    'designation' => $designation !== '' ? $designation : $old['designation'],
+                    'email' => $email !== '' ? mb_strtolower($email) : $old['email'],
+                    'phone' => $phone !== '' ? $phone : $old['phone'],
+                ];
+                if ($new !== $old) {
+                    $toUpdate[] = $new + ['id' => (int) $cur['id']];
+                } else {
+                    $skipped++;
+                }
                 continue;
             }
             $toInsert[] = [
@@ -552,9 +568,9 @@ class MasterImportService
             throw new HttpException(422, 'UPLOAD_INVALID', count($errors) . ' row(s) failed validation', ['rows' => $errors]);
         }
         if ($dryRun) {
-            return ['valid' => count($toInsert), 'skipped' => $skipped, 'inserted' => 0];
+            return ['valid' => count($toInsert), 'skipped' => $skipped, 'inserted' => 0, 'updated' => count($toUpdate)];
         }
-        Db::transaction(function ($pdo) use ($toInsert) {
+        Db::transaction(function ($pdo) use ($toInsert, $toUpdate) {
             $stmt = $pdo->prepare(
                 'INSERT INTO staff (employee_code, name, department_id, designation, email, phone)
                  VALUES (:employee_code, :name, :department_id, :designation, :email, :phone)'
@@ -562,7 +578,12 @@ class MasterImportService
             foreach ($toInsert as $s) {
                 $stmt->execute($s);
             }
+            $upd = $pdo->prepare('UPDATE staff SET name = :name, department_id = :department_id, designation = :designation,
+                email = :email, phone = :phone WHERE id = :id');
+            foreach ($toUpdate as $s) {
+                $upd->execute($s);
+            }
         });
-        return ['valid' => count($toInsert), 'skipped' => $skipped, 'inserted' => count($toInsert)];
+        return ['valid' => count($toInsert), 'skipped' => $skipped, 'inserted' => count($toInsert), 'updated' => count($toUpdate)];
     }
 }
