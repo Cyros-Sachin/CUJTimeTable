@@ -1028,10 +1028,6 @@ function renderLoad() {
         type: 'button', class: 'btn btn-sm btn-primary', title: blocked || 'Email each person their own duty letter',
         ...(blocked ? { disabled: 'disabled' } : {}), onclick: () => openEmailDialog(),
       }, [el('i', { class: 'bi bi-send me-1' }), 'Email duty letters']),
-      el('a', {
-        class: 'btn btn-sm btn-outline-secondary', title: 'Excel: who received their duty letter, who did not, and every send attempt',
-        href: `/api/duties/letters/email-report${buildQuery({ cycle_id: cycleId })}`,
-      }, [el('i', { class: 'bi bi-file-earmark-spreadsheet me-1' }), 'Email report']),
       el('span', { class: 'small text-muted' }, blocked || `Letters emailed: ${sentOk} of ${onDuty.length} staff on duty`),
     ]));
   }
