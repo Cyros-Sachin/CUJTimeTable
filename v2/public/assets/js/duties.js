@@ -432,6 +432,7 @@ function renderHeader() {
   f.min_per_slot.value = r.min_per_slot;
   f.reserve_per_slot.value = r.reserve_per_slot;
   f.max_reserve_per_person.value = r.max_reserve_per_person ?? 1;
+  f.reappear_centre.value = r.reappear_centre ?? '';
   f.max_per_day.value = r.max_per_day;
   f.max_duties_asst.value = r.max_duties_asst;
   f.max_duties_assoc.value = r.max_duties_assoc;
@@ -1171,6 +1172,7 @@ async function saveSettings(e) {
     min_per_slot: Number(f.min_per_slot.value),
     reserve_per_slot: Number(f.reserve_per_slot.value),
     max_reserve_per_person: Number(f.max_reserve_per_person.value),
+    reappear_centre: f.reappear_centre.value.trim(),
     max_per_day: Number(f.max_per_day.value),
     max_duties_asst: Number(f.max_duties_asst.value),
     max_duties_assoc: Number(f.max_duties_assoc.value),

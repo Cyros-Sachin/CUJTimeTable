@@ -69,11 +69,11 @@ class DutyService
         return $person['total'] > 0 || !empty($person['deputy_centre']) || !empty($person['is_superintendent']);
     }
 
-    /** Where a duty (staff_load duty row) is: its room, or "Centre: X" for reserves. */
+    /** Where a duty (staff_load duty row) is: its room (with its floor), or "Centre: X" for reserves. */
     public static function dutyPlace(array $d): ?string
     {
         if (!empty($d['room'])) {
-            return (string) $d['room'];
+            return self::roomWithFloor((string) $d['room'], $d['floor'] ?? null, ', ');
         }
         return !empty($d['centre']) ? 'Centre: ' . $d['centre'] : null;
     }
@@ -97,6 +97,7 @@ class DutyService
         'per_room_small' => ['int', 'min:1', 'max:10'],
         'per_room_large' => ['int', 'min:1', 'max:10'],
         'exclude_own_department' => ['bool'],
+        'reappear_centre' => ['string', 'max:60'],
     ];
 
     /**
@@ -182,6 +183,8 @@ class DutyService
         $r['auto_raise_caps'] = (int) ($r['auto_raise_caps'] ?? 1);
         $r['reserve_asst_assoc_only'] = (int) ($r['reserve_asst_assoc_only'] ?? 1); // migration 014
         $r['max_reserve_per_person'] = (int) ($r['max_reserve_per_person'] ?? 1);   // migration 015 (0 = no limit)
+        $rc = trim((string) ($r['reappear_centre'] ?? ''));                              // migration 018
+        $r['reappear_centre'] = $rc !== '' ? $rc : null;
         foreach (self::RAISE_COLUMNS as $col) {
             $r[$col] = (int) ($r[$col] ?? 0);
         }
@@ -424,7 +427,8 @@ class DutyService
     private static function rooms(PDO $pdo, int $rosterId): array
     {
         $programs = self::hasProgramsColumn($pdo) ? 'programs' : 'NULL AS programs';
-        $stmt = $pdo->prepare("SELECT id, exam_date, time_slot_id, room, centre, students, course_codes, {$programs} FROM duty_rooms WHERE roster_id = :r ORDER BY exam_date, time_slot_id, sort_order, id");
+        $floor = self::hasColumn($pdo, 'duty_rooms', 'floor') ? 'floor' : 'NULL AS floor';
+        $stmt = $pdo->prepare("SELECT id, exam_date, time_slot_id, room, centre, students, course_codes, {$programs}, {$floor} FROM duty_rooms WHERE roster_id = :r ORDER BY exam_date, time_slot_id, sort_order, id");
         $stmt->execute(['r' => $rosterId]);
         $out = [];
         foreach ($stmt->fetchAll() as $r) {
@@ -433,6 +437,7 @@ class DutyService
                 'centre' => self::centreOf($r['room'], $r['centre']),
                 'course_codes' => self::splitCodes((string) $r['course_codes']),
                 'programs' => self::decodePrograms($r['programs']),
+                'floor' => trim((string) $r['floor']),
             ];
         }
         return $out;
@@ -441,9 +446,33 @@ class DutyService
     /** True once migration 017 (duty_rooms.programs) has run. */
     private static function hasProgramsColumn(PDO $pdo): bool
     {
-        static $has = null;
-        return $has ??= (int) $pdo->query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
-            AND table_name = 'duty_rooms' AND column_name = 'programs'")->fetchColumn() > 0;
+        return self::hasColumn($pdo, 'duty_rooms', 'programs');
+    }
+
+    /** True when $table has $column (columns added by later migrations). */
+    private static function hasColumn(PDO $pdo, string $table, string $column): bool
+    {
+        static $has = [];
+        $k = $table . '.' . $column;
+        if (!isset($has[$k])) {
+            $stmt = $pdo->prepare('SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = :t AND column_name = :c');
+            $stmt->execute(['t' => $table, 'c' => $column]);
+            $has[$k] = (int) $stmt->fetchColumn() > 0;
+        }
+        return $has[$k];
+    }
+
+    /** "T-331" + "3rd Floor PPPA Department" -> "T-331, 3rd Floor PPPA Department" (or just the room). */
+    public static function roomWithFloor(string $room, ?string $floor, string $sep = ', '): string
+    {
+        $floor = trim((string) $floor);
+        return $floor !== '' && $room !== '' ? $room . $sep . $floor : $room;
+    }
+
+    /** Where the cycle's re-appear papers are written: the roster's re-appear centre, or null if not set. */
+    public static function reappearCentre(array $roster): ?string
+    {
+        return $roster['reappear_centre'] ?? null;
     }
 
     /** Programme name as a comparison key: case and spacing ignored. */
@@ -641,7 +670,7 @@ class DutyService
         $stmt = $pdo->prepare(
             'SELECT a.id, a.exam_date, a.time_slot_id, a.room_id, a.centre, a.staff_id, a.role, a.is_manual,
                     ' . (self::hasReappearColumn($pdo) ? 'a.is_reappear' : '0 AS is_reappear') . ',
-                    r.room AS room_name,
+                    r.room AS room_name, ' . (self::hasColumn($pdo, 'duty_rooms', 'floor') ? 'r.floor' : 'NULL') . ' AS room_floor,
                     s.employee_code, s.name, s.designation, s.email, s.phone, s.department_id, s.is_active,
                     d.name AS department_name, d.code AS department_code
              FROM duty_assignments a
@@ -723,9 +752,11 @@ class DutyService
             }
         }
         // Re-appear sessions: papers and hand-assigned invigilators (no rotation, no seating).
+        $reCentre = self::reappearCentre($roster);
         $reappearOut = [];
         foreach ($reappear as $k => $s) {
-            $reappearOut[] = $s + ['invigilators' => $reappearBy[$k] ?? []];
+            $reappearOut[] = $s + ['invigilators' => $reappearBy[$k] ?? [], 'centre' => $reCentre,
+                'deputy' => $reCentre !== null ? ($deputyMap[$reCentre] ?? null) : null];
         }
 
         $outSlots = [];
@@ -797,10 +828,25 @@ class DutyService
             $totals['reserve_shortfall'] += $slot['reserve_shortfall'];
         }
 
-        // Deputy Superintendents: one per centre for the whole cycle (centres from the seating, plus any
-        // centre that still has a deputy but is no longer in the seating, so it can be removed).
+        // Re-appear sessions belong to the re-appear centre: its deputy supervises them too.
+        if ($reCentre !== null && $reappear) {
+            foreach ($reappear as $s) {
+                $centreSessions[$reCentre][] = ['exam_date' => $s['exam_date'], 'weekday' => weekday_of($s['exam_date']),
+                    'time_slot_id' => $s['time_slot_id'], 'time_slot_label' => $s['time_slot_label'], 'start_time' => $s['start_time'],
+                    'students' => (int) $s['total_students'], 'reappear' => true];
+            }
+            usort($centreSessions[$reCentre], fn ($a, $b) => [$a['exam_date'], $a['start_time'], !empty($a['reappear'])]
+                <=> [$b['exam_date'], $b['start_time'], !empty($b['reappear'])]);
+        }
+
+        // Deputy Superintendents: one per centre for the whole cycle (centres from the seating and the
+        // re-appear centre, plus any centre that still has a deputy but is no longer used, so it can be removed).
         $centreList = [];
-        foreach (array_unique(array_merge(self::cycleCentres($roomsByKey), array_keys($deputyMap))) as $centre) {
+        $centreNames = self::cycleCentres($roomsByKey);
+        if ($reCentre !== null && $reappear) {
+            $centreNames[] = $reCentre;
+        }
+        foreach (array_unique(array_merge($centreNames, array_keys($deputyMap))) as $centre) {
             $sessions = $centreSessions[$centre] ?? [];
             $centreList[] = [
                 'centre' => $centre, 'in_use' => (bool) $sessions, 'sessions' => count($sessions),
@@ -855,8 +901,9 @@ class DutyService
                 'assignment_id' => $a['id'], 'exam_date' => $a['exam_date'], 'weekday' => weekday_of($a['exam_date']),
                 'time_slot_id' => $a['time_slot_id'], 'time_slot_label' => $sess['time_slot_label'],
                 'start_time' => $sess['start_time'], 'role' => $a['role'],
-                'room' => $a['is_reappear'] ? self::REAPPEAR_PLACE : $a['room_name'],
-                'centre' => $a['role'] === 'INVIGILATOR' ? null : $a['centre'],
+                'room' => $a['is_reappear'] ? self::REAPPEAR_PLACE . ($reCentre !== null ? ' (Centre: ' . $reCentre . ')' : '') : $a['room_name'],
+                'floor' => $a['is_reappear'] ? null : ($a['room_floor'] ?? null),
+                'centre' => $a['is_reappear'] ? $reCentre : ($a['role'] === 'INVIGILATOR' ? null : $a['centre']),
                 'courses' => $a['is_reappear'] ? $sess['courses'] : ($a['room_id'] !== null ? ($roomById[$a['room_id']]['courses'] ?? []) : []),
                 'reappear' => (bool) $a['is_reappear'],
             ];
@@ -965,7 +1012,7 @@ class DutyService
      * $seating: list of [exam_date, time_slot_id, rooms => [[room, students, ?course codes, ?centre, ?programmes], ...]].
      * Course codes are optional and must be papers of that date + session. Programmes ([{program, semester,
      * students}], see parsePrograms) say who sits in the room; null keeps a kept room's programmes as they
-     * are (the Duties page does not edit them), [] clears them. An empty room list
+     * are (the Duties page does not edit them), [] clears them. Floor (string, '' clears) works the same way. An empty room list
      * clears that slot's seating. Rooms whose name is unchanged keep their id, so invigilators already
      * posted there stay posted; removed rooms release their invigilators (room_id -> NULL).
      *
@@ -987,6 +1034,7 @@ class DutyService
             $upd = $pdo->prepare('UPDATE duty_rooms SET students = :students, course_codes = :codes, sort_order = :o, room = :room, centre = :centre WHERE id = :id');
             $del = $pdo->prepare('DELETE FROM duty_rooms WHERE id = :id');
             $setPrograms = self::hasProgramsColumn($pdo) ? $pdo->prepare('UPDATE duty_rooms SET programs = :p WHERE id = :id') : null;
+            $setFloor = self::hasColumn($pdo, 'duty_rooms', 'floor') ? $pdo->prepare('UPDATE duty_rooms SET floor = :f WHERE id = :id') : null;
             $roomCount = 0;
             foreach ($seating as $entry) {
                 $k = self::key($entry['exam_date'], (int) $entry['time_slot_id']);
@@ -1026,6 +1074,11 @@ class DutyService
                     if ($setPrograms && is_array($programs)) {
                         $setPrograms->execute(['p' => $programs ? json_encode(array_values($programs), JSON_UNESCAPED_UNICODE) : null, 'id' => $keep[$lk]]);
                     }
+                    $floor = $spec[5] ?? null;
+                    if ($setFloor && is_string($floor)) {
+                        $floor = trim((string) preg_replace('/\s+/u', ' ', $floor));
+                        $setFloor->execute(['f' => $floor !== '' ? mb_substr($floor, 0, 80) : null, 'id' => $keep[$lk]]);
+                    }
                     $roomCount++;
                 }
                 foreach ($current as $lk => $id) {
@@ -1045,7 +1098,8 @@ class DutyService
         $roster = self::roster($cycleId, $pdo);
         $stmt = $pdo->prepare(
             'SELECT r.exam_date, t.label AS time_slot_label, r.room, r.centre, r.students, r.course_codes, '
-                . (self::hasProgramsColumn($pdo) ? 'r.programs' : 'NULL AS programs') . '
+                . (self::hasProgramsColumn($pdo) ? 'r.programs' : 'NULL AS programs') . ', '
+                . (self::hasColumn($pdo, 'duty_rooms', 'floor') ? 'r.floor' : 'NULL AS floor') . '
              FROM duty_rooms r JOIN time_slots t ON t.id = r.time_slot_id
              WHERE r.roster_id = :r ORDER BY r.exam_date, t.start_time, r.sort_order, r.id'
         );
@@ -1620,7 +1674,8 @@ class DutyService
         return Db::transaction(function (PDO $pdo) use ($cycleId, $centre, $staffId, $userId) {
             $roster = self::roster($cycleId, $pdo, true);
             self::assertEditable($roster);
-            $known = array_unique(array_merge(self::cycleCentres(self::rooms($pdo, $roster['id'])), array_keys(self::deputyMap($pdo, $roster['id']))));
+            $known = array_unique(array_merge(self::cycleCentres(self::rooms($pdo, $roster['id'])), array_keys(self::deputyMap($pdo, $roster['id'])),
+                self::reappearCentre($roster) !== null ? [self::reappearCentre($roster)] : []));
             if (!in_array($centre, $known, true)) {
                 throw new HttpException(422, 'VALIDATION', "Unknown centre \"{$centre}\". Centres come from the seating allotment.");
             }

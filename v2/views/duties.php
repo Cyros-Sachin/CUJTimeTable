@@ -97,6 +97,11 @@
               <div class="invalid-text" data-error-for="max_reserve_per_person"></div>
             </div>
             <div class="col-6">
+              <label class="form-label small" for="set_reappear_centre">Re-appear exams held at (centre)</label>
+              <input type="text" maxlength="60" class="form-control form-control-sm" id="set_reappear_centre" name="reappear_centre" placeholder="e.g. PMMMNMTT" />
+              <div class="invalid-text" data-error-for="reappear_centre"></div>
+            </div>
+            <div class="col-6">
               <label class="form-label small" for="set_day">Max duties per day</label>
               <input type="number" min="1" max="10" class="form-control form-control-sm" id="set_day" name="max_per_day" />
               <div class="invalid-text" data-error-for="max_per_day"></div>

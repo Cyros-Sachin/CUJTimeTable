@@ -40,7 +40,7 @@ class DutyAttendanceService
                     $rooms = [];
                     foreach ($s['rooms'] as $r) {
                         if ($r['centre'] === $c['centre']) {
-                            $rooms[] = ['room' => $r['room'], 'codes' => array_column($r['courses'], 'code'), 'lines' => DutyService::courseLines($r['courses']),
+                            $rooms[] = ['room' => $r['room'], 'floor' => (string) ($r['floor'] ?? ''), 'codes' => array_column($r['courses'], 'code'), 'lines' => DutyService::courseLines($r['courses']),
                                 'students' => (int) $r['students'],
                                 'invigilators' => $r['invigilators'], 'required' => (int) $r['required']];
                         }
@@ -57,11 +57,11 @@ class DutyAttendanceService
             }
         }
         foreach ($overview['reappear'] ?? [] as $rs) {
-            $pages[] = ['when' => $rs['exam_date'] . ' ' . $rs['start_time'] . ' 1', 's' => $rs, 'centre' => DutyService::REAPPEAR_PLACE,
+            $pages[] = ['when' => $rs['exam_date'] . ' ' . $rs['start_time'] . ' 1', 's' => $rs, 'centre' => (string) ($rs['centre'] ?? DutyService::REAPPEAR_PLACE),
                 'rooms' => [['room' => '', 'codes' => array_column($rs['courses'], 'code'), 'lines' => self::reappearLines($rs['papers'] ?? []),
                     'students' => (int) $rs['total_students'],
                     'invigilators' => $rs['invigilators'], 'required' => max(1, count($rs['invigilators']))]],
-                'reserves' => [], 'reserve_required' => 0, 'deputy' => null, 'reappear' => true, 'unroomed' => []];
+                'reserves' => [], 'reserve_required' => 0, 'deputy' => $rs['deputy'] ?? null, 'reappear' => true, 'unroomed' => []];
         }
         usort($pages, fn ($a, $b) => $a['when'] <=> $b['when']);
         foreach ($pages as &$p) {
@@ -140,14 +140,14 @@ class DutyAttendanceService
                 $room = $row['room'];
                 $lines = $row['first'] ? ($room['lines'] ?? []) : [];
                 $sheet->fromArray(array_merge($base, [
-                    $row['first'] ? $row['sn'] : '', $row['first'] ? $room['room'] : '',
+                    $row['first'] ? $row['sn'] : '', $row['first'] ? DutyService::roomWithFloor((string) $room['room'], $room['floor'] ?? null, "\n") : '',
                     '', implode("\n", array_column($lines, 1)), implode("\n", array_column($lines, 2)), implode("\n", array_column($lines, 3)),
                     $row['first'] ? $room['students'] : '', '', '',
                     $a ? $a['name'] : 'NOT ASSIGNED', '', $a['department_code'] ?? '', '', '', '', '', '', '', '', '',
                 ]), null, "A{$r}", true);
                 $sheet->getCell("O{$r}")->setValueExplicit((string) ($a['employee_code'] ?? ''), DataType::TYPE_STRING);
                 $sheet->getCell("G{$r}")->setValueExplicit(implode("\n", array_column($lines, 0)), DataType::TYPE_STRING);
-                $sheet->getCell("F{$r}")->setValueExplicit($row['first'] ? (string) $room['room'] : '', DataType::TYPE_STRING);
+                $sheet->getCell("F{$r}")->setValueExplicit($row['first'] ? DutyService::roomWithFloor((string) $room['room'], $room['floor'] ?? null, "\n") : '', DataType::TYPE_STRING);
                 if (!$a) {
                     $sheet->getStyle("N{$r}")->getFont()->setBold(true)->getColor()->setARGB('FFB91C1C');
                 }

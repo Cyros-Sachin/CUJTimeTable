@@ -92,6 +92,7 @@ foreach ($slots as $s) {
   td.papers { font-size: 7.6pt; }
   td.c { text-align: center; }
   td.rm { font-weight: bold; }
+  td.rm .fl { font-weight: normal; font-size: 0.85em; color: #444; }
   td.crs { font-size: 7.6pt; color: #333; }
   .code { color: #666; font-size: 7.4pt; }
   .muted { color: #aaa; }
@@ -182,7 +183,7 @@ foreach ($slots as $s) {
               $sn++; ?>
         <tr<?= $sn % 2 === 0 ? ' class="alt"' : '' ?>>
           <td class="c"><?= $sn ?></td>
-          <td class="rm"><?= pdf_text($room['room']) ?></td>
+          <td class="rm"><?= pdf_text($room['room']) ?><?php if (($room['floor'] ?? '') !== ''): ?><div class="fl"><?= pdf_text($room['floor']) ?></div><?php endif; ?></td>
           <td class="c"><?= (int) $room['students'] ?></td>
           <td class="crs"><?= !empty($room['courses']) ? e(implode(', ', array_column($room['courses'], 'code'))) : '<span class="muted">&ndash;</span>' ?></td>
           <?php for ($i = 0; $i < $invCols; $i++): ?>

@@ -29,6 +29,8 @@ class SeatingService
     public const CENTRE_HEADER = 'Centre';
     /** Optional 7th column: who sits in the room, "Programme (Sem 1): 29; Programme (Sem 3): 12". */
     public const PROGRAMS_HEADER = 'Programmes';
+    /** Optional 8th column: floor of the room, printed with it on the attendance sheet and duty chart. */
+    public const FLOOR_HEADER = 'Floor';
     private const MAX_ROWS = 5000;
     private const MAX_SIZE = 5 * 1024 * 1024;
 
@@ -57,7 +59,7 @@ class SeatingService
         $wb->getDefaultStyle()->getFont()->setName('Arial')->setSize(10);
         $sheet = $wb->getActiveSheet();
         $sheet->setTitle('Seating');
-        self::header($sheet, [...self::HEADERS, self::COURSES_HEADER, self::CENTRE_HEADER, self::PROGRAMS_HEADER], [14, 18, 28, 12, 40, 16, 70]);
+        self::header($sheet, [...self::HEADERS, self::COURSES_HEADER, self::CENTRE_HEADER, self::PROGRAMS_HEADER, self::FLOOR_HEADER], [14, 18, 28, 12, 40, 16, 70, 30]);
         $sheet->getStyle('A2:A' . (self::MAX_ROWS + 1))->getNumberFormat()->setFormatCode('@');
 
         $r = 2;
@@ -69,6 +71,7 @@ class SeatingService
             $sheet->setCellValueExplicit("E{$r}", (string) $row['course_codes'], DataType::TYPE_STRING);
             $sheet->setCellValueExplicit("F{$r}", DutyService::centreOf($row['room'], $row['centre']), DataType::TYPE_STRING);
             $sheet->setCellValueExplicit("G{$r}", DutyService::formatPrograms(DutyService::decodePrograms($row['programs'] ?? null)), DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit("H{$r}", (string) ($row['floor'] ?? ''), DataType::TYPE_STRING);
             $r++;
         }
 
@@ -120,6 +123,7 @@ class SeatingService
             'Course Codes (optional): the papers written in that room, comma separated, e.g. "BVOB3G004T, UCSE0O001T". They must be papers of that date and session; the duty letters print their code and name.',
             'Centre (optional): the examination centre / building of the room, e.g. DDE, Aryabhatta. Blank = the first word of the room name ("DDE Room No. 02" -> DDE). Each centre in a session gets ' . $roster['reserve_per_slot'] . ' reserve(s) (change in Rotation settings); its Deputy Superintendent (one for the whole examination) is set on the Duties page.',
             'Programmes (optional): who sits in the room, one programme + semester per part, separated by ";", e.g. "Integrated B.Sc (Hons) M.Sc in Botany (Sem 1): 3; Bachelor of Arts(Hons)(Social Work) (Sem 1): 2". Names as on the date sheet; the number is optional. When a course code is shared by several programmes, the room chart and attendance sheet then list only the programmes in that room.',
+            'Floor (optional): floor of the room, e.g. "3rd Floor PPPA Department", "B Floor". Printed with the room on the attendance sheet, duty chart and duty letters.',
             "Teachers per room: up to {$roster['room_threshold']} students -> {$roster['per_room_small']}, more than {$roster['room_threshold']} -> {$roster['per_room_large']} (change in Rotation settings).",
             'Uploading replaces the seating of every date + session in the file. Sessions not in the file keep their current seating, so you can upload one day at a time.',
             'This file starts with the seating already saved, so you can edit it and upload it again.',
@@ -190,6 +194,7 @@ class SeatingService
         $hasCourses = strcasecmp(trim((string) $sheet->getCell([5, 1])->getValue()), self::COURSES_HEADER) === 0;
         $hasCentre = strcasecmp(trim((string) $sheet->getCell([6, 1])->getValue()), self::CENTRE_HEADER) === 0;
         $hasPrograms = strcasecmp(trim((string) $sheet->getCell([7, 1])->getValue()), self::PROGRAMS_HEADER) === 0;
+        $hasFloor = strcasecmp(trim((string) $sheet->getCell([8, 1])->getValue()), self::FLOOR_HEADER) === 0;
         $slots = DutyService::examSlots($cycleId);
         $slotIds = [];
         foreach (Db::conn()->query('SELECT id, label FROM time_slots')->fetchAll() as $t) {
@@ -208,6 +213,7 @@ class SeatingService
             $codes = $hasCourses ? trim((string) $sheet->getCell([5, $r])->getValue()) : '';
             $centre = $hasCentre ? trim((string) $sheet->getCell([6, $r])->getValue()) : '';
             $programs = $hasPrograms ? DutyService::parsePrograms((string) $sheet->getCell([7, $r])->getValue()) : null;
+            $floor = $hasFloor ? trim((string) preg_replace('/\s+/u', ' ', (string) $sheet->getCell([8, $r])->getValue())) : null;
             if (($rawDate === null || $rawDate === '') && $session === '' && $room === '' && ($rawStudents === null || $rawStudents === '')) {
                 continue;
             }
@@ -231,6 +237,10 @@ class SeatingService
                 $errors[] = ['row' => $r, 'field' => 'students', 'message' => 'Students must be a whole number from 1 to ' . DutyService::ROOM_STUDENTS_MAX];
                 $bad = true;
             }
+            if ($floor !== null && mb_strlen($floor) > 80) {
+                $errors[] = ['row' => $r, 'field' => 'floor', 'message' => 'Floor is too long (max 80 characters)'];
+                $bad = true;
+            }
             if ($hasPrograms && $programs === null) {
                 $errors[] = ['row' => $r, 'field' => 'programs', 'message' => 'Programmes must look like "Programme name (Sem 1): 29; Other programme (Sem 3): 12"'];
                 $bad = true;
@@ -250,7 +260,7 @@ class SeatingService
             }
             $seen[$dupKey] = $r;
             $groups[$k] ??= ['exam_date' => $date, 'time_slot_id' => $slotId, 'rooms' => []];
-            $groups[$k]['rooms'][] = [$room, $students, $codes, $centre, $programs];
+            $groups[$k]['rooms'][] = [$room, $students, $codes, $centre, $programs, $floor];
         }
         if ($sheet->getHighestDataRow() > self::MAX_ROWS + 1) {
             $errors[] = ['row' => self::MAX_ROWS + 2, 'field' => 'file', 'message' => 'Too many rows (max ' . self::MAX_ROWS . ')'];

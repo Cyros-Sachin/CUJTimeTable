@@ -179,7 +179,7 @@ class DutyExportService
                 foreach ($byCentre[(string) $c['centre']] ?? [] as $room) {
                     $people = array_map([self::class, 'person'], $room['invigilators']);
                     $cols = max($cols, count($people), $room['required']);
-                    $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, [(string) $c['centre'], $room['room'], $room['students']]),
+                    $rows[] = ['band' => $si, 'reserve' => false, 'cells' => array_merge($base, [(string) $c['centre'], DutyService::roomWithFloor((string) $room['room'], $room['floor'] ?? null, "\n"), $room['students']]),
                         'lines' => DutyService::courseLines($room['courses']), 'people' => $people, 'short' => $room['shortfall']];
                 }
                 $people = array_map([self::class, 'person'], $c['reserves']);
@@ -301,12 +301,12 @@ class DutyExportService
                 $reserve = $a['role'] === 'RESERVE';
                 $centre = $reserve ? (string) ($a['centre'] ?? '') : (string) ($a['room_id'] !== null ? ($roomCentre[$a['room_id']] ?? '') : '');
                 $list[] = ['when' => $s['exam_date'] . ' ' . $s['start_time'], 'kind' => 0, 's' => $s, 'a' => $a, 'centre' => $centre, 'reserve' => $reserve,
-                    'room' => $reserve ? 'Reserve' : (string) ($a['room_name'] ?? ''), 'duty' => $reserve ? 'Reserve' : 'Invigilator'];
+                    'room' => $reserve ? 'Reserve' : DutyService::roomWithFloor((string) ($a['room_name'] ?? ''), $a['room_floor'] ?? null), 'duty' => $reserve ? 'Reserve' : 'Invigilator'];
             }
         }
         foreach ($reappear as $s) {
             foreach ($s['invigilators'] as $a) {
-                $list[] = ['when' => $s['exam_date'] . ' ' . $s['start_time'], 'kind' => 1, 's' => $s, 'a' => $a, 'centre' => 'Re-appear', 'reserve' => false,
+                $list[] = ['when' => $s['exam_date'] . ' ' . $s['start_time'], 'kind' => 1, 's' => $s, 'a' => $a, 'centre' => (string) ($s['centre'] ?? 'Re-appear'), 'reserve' => false,
                     'room' => DutyService::REAPPEAR_PLACE, 'duty' => 'Invigilator (Re-appear)'];
             }
         }

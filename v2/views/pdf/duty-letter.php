@@ -105,7 +105,7 @@ $examName = $cycle['title'] . ' - ' . $cycle['month_year'];
         <td><?= e(ddmmyyyy($ws['exam_date'])) ?></td>
         <td><?= e($ws['weekday']) ?></td>
         <td><?= e($ws['time_slot_label']) ?></td>
-        <td><?= $wholeRole === 'Superintendent' ? 'Superintendent' : pdf_text($person['deputy_centre']) . (isset($ws['rooms']) ? ' (' . (int) $ws['rooms'] . ' rooms)' : '') ?></td>
+        <td><?= $wholeRole === 'Superintendent' ? 'Superintendent' : pdf_text($person['deputy_centre']) . (!empty($ws['reappear']) ? ' (Re-appear)' : (isset($ws['rooms']) ? ' (' . (int) $ws['rooms'] . ' rooms)' : '')) ?></td>
       </tr>
       <?php endforeach; ?>
       <?php if (!$wholeSessions): ?>

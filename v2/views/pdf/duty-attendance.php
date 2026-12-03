@@ -49,6 +49,7 @@ $courses = static fn (array $lines): string => implode('', array_map(static fn (
   table.att tbody td { height: 38px; }
   td.c { text-align: center; }
   td.rm { font-weight: bold; font-size: 7.8pt; }
+  td.rm .fl { font-weight: normal; font-size: 6.4pt; color: #444; margin-top: 2px; }
   td.crs { font-size: 6.6pt; color: #222; line-height: 1.2; }
   td.crs .cl { padding: 1px 0; border-bottom: 0.3px dotted #9aa3b2; }
   td.crs .pg { color: #555; font-size: 6pt; }
@@ -91,7 +92,7 @@ $courses = static fn (array $lines): string => implode('', array_map(static fn (
   <table class="sess">
     <tr>
       <td style="width:34%"><span class="big"><?= e(ddmmyyyy($s['exam_date'])) ?> (<?= e($s['weekday']) ?>)</span> &nbsp;&middot;&nbsp; <?= e(\App\Services\DutyAttendanceService::sessionName($s)) ?> &middot; <?= e($s['time_slot_label']) ?></td>
-      <td style="width:33%"><b><?= $pg['reappear'] ? 'Re-appear Examination' : ($pg['centre'] !== '' ? 'Centre: ' . pdf_text($pg['centre']) : 'All rooms') ?></b>
+      <td style="width:33%"><b><?= $pg['reappear'] ? 'Re-appear Examination' . ($pg['centre'] !== '' && $pg['centre'] !== \App\Services\DutyService::REAPPEAR_PLACE ? ' &middot; Centre: ' . pdf_text($pg['centre']) : '') : ($pg['centre'] !== '' ? 'Centre: ' . pdf_text($pg['centre']) : 'All rooms') ?></b>
         &nbsp;&middot;&nbsp; <?= $pg['reappear'] ? count($s['papers']) . ' paper(s)' : count($pg['rooms']) . ' room(s)' ?> &middot; <?= (int) $pg['students'] ?> students</td>
       <td><?php if ($pg['deputy']): ?>Deputy Superintendent: <b><?= pdf_text($pg['deputy']['name']) ?></b><?php elseif ($superintendent): ?>Superintendent: <b><?= pdf_text($superintendent['name']) ?></b><?php endif; ?></td>
     </tr>
@@ -132,7 +133,7 @@ $courses = static fn (array $lines): string => implode('', array_map(static fn (
       <tr>
         <?php if ($i === 0): ?>
         <td class="c"<?= $span ?>><?= $sn ?></td>
-        <td class="rm"<?= $span ?>><?= $room['room'] !== '' ? pdf_text($room['room']) : '' ?></td>
+        <td class="rm"<?= $span ?>><?= $room['room'] !== '' ? pdf_text($room['room']) : '' ?><?php if (($room['floor'] ?? '') !== ''): ?><div class="fl"><?= pdf_text($room['floor']) ?></div><?php endif; ?></td>
         <td class="crs"<?= $span ?>><?= !empty($room['lines']) ? $courses($room['lines']) : ($room['codes'] ? e(implode(', ', $room['codes'])) : '') ?></td>
         <td class="c"<?= $span ?>><?= (int) $room['students'] ?></td>
         <td<?= $span ?>></td><td<?= $span ?>></td>
@@ -201,7 +202,8 @@ $courses = static fn (array $lines): string => implode('', array_map(static fn (
     </tr>
     <tr>
       <td><div class="line">Prepared / Verified by</div></td>
-      <td><div class="line"><?= $pg['deputy'] ? 'Deputy Superintendent (' . pdf_text($pg['centre']) . ')<br />' . pdf_text($pg['deputy']['name']) : 'Deputy Superintendent' ?></div></td>
+      <td><div class="line"><?= $pg['deputy'] ? 'Deputy Superintendent (' . pdf_text($pg['centre']) . ')<br />' . pdf_text($pg['deputy']['name'])
+          : 'Deputy Superintendent' . ($pg['reappear'] && $pg['centre'] !== '' && $pg['centre'] !== \App\Services\DutyService::REAPPEAR_PLACE ? ' (' . pdf_text($pg['centre']) . ')' : '') ?></div></td>
       <td><div class="line">Superintendent<?= $superintendent ? '<br />' . pdf_text($superintendent['name']) : '' ?></div></td>
     </tr>
   </table>
