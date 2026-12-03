@@ -192,7 +192,7 @@ async function editSeating(slot) {
   const r = overview.roster;
   const tbody = q('rows');
   q('title').textContent = `Seating · ${ddmmyyyy(slot.exam_date)} (${slot.weekday}) ${slot.time_slot_label}`;
-  q('hint').textContent = `${slot.total_students} students registered in this session. Each room gets ${r.per_room_small} teacher(s), or ${r.per_room_large} if it seats more than ${r.room_threshold}. Course codes are optional; the duty letters print them. Centre: blank = first word of the room name; each centre gets ${r.reserve_per_slot} reserve(s) per session.`;
+  q('hint').textContent = `${slot.total_students} students registered in this session. Each room gets ${r.per_room_small} teacher(s), or ${r.per_room_large} if it seats more than ${r.room_threshold}. Course codes are optional; the duty letters print them. Centre: blank = first word of the room name; reserves per centre: 1 room → none, 2–4 rooms → 1, more than 4 → 2.`;
   q('error').textContent = '';
   tbody.innerHTML = '';
   (slot.rooms.length ? slot.rooms : [{ room: '', students: '' }]).forEach((x) => tbody.appendChild(seatingRow(x.room, x.students, (x.course_codes || []).join(', '), x.centre || '')));

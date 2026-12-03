@@ -87,7 +87,7 @@
               <div class="invalid-text" data-error-for="min_per_slot"></div>
             </div>
             <div class="col-6">
-              <label class="form-label small" for="set_reserve">Reserves per centre per session</label>
+              <label class="form-label small" for="set_reserve">Reserves per session without seating <span class="text-muted">(with seating: 1 room 0, 2&ndash;4 rooms 1, more 2)</span></label>
               <input type="number" min="0" max="100" class="form-control form-control-sm" id="set_reserve" name="reserve_per_slot" />
               <div class="invalid-text" data-error-for="reserve_per_slot"></div>
             </div>

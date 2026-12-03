@@ -20,9 +20,9 @@ use PDO;
  *  - Slot WITHOUT seating yet: max(min_per_slot, ceil(students / students_per_invigilator)), unless
  *    the Exam Cell stored an override. These duties have no room until seating is added.
  * Centres: each room belongs to an examination centre (building) - the seating's Centre column, or
- * else the first word of the room name ("DDE Room No. 02" -> DDE). Every centre in use in a session
- * gets reserve_per_slot reserves (default 2, filled by the rotation; the column keeps its old name but
- * now counts per centre). A session without seating counts as one centre. Reserves are never tied to
+ * else the first word of the room name ("DDE Room No. 02" -> DDE). Reserves per centre per session go
+ * by its number of rooms (centreReserves): 1 room -> none, 2-4 rooms -> 1, more than 4 -> 2. A session
+ * without seating counts as one centre and gets reserve_per_slot reserves. Reserves are never tied to
  * a room.
  * Deputy Superintendents (duty_centre_deputies): ONE person per centre for the whole cycle, assigned
  * by hand (setCentreDeputy). The Superintendent (duty_rosters.superintendent_staff_id): ONE person for
@@ -322,6 +322,20 @@ class DutyService
      * Superintendent (whole cycle). Reserves with no (or a no longer used) centre are shown under the
      * first centre still short.
      */
+    /**
+     * Reserves one centre needs in one session, by its rooms: 1 room -> 0, 2 to 4 rooms -> 1, more than
+     * 4 -> 2. $rooms = 0 means the session has no seating yet: the Rotation-settings number applies.
+     */
+    public static function centreReserves(int $rooms, array $roster): int
+    {
+        return match (true) {
+            $rooms === 0 => (int) $roster['reserve_per_slot'],
+            $rooms === 1 => 0,
+            $rooms <= 4 => 1,
+            default => 2,
+        };
+    }
+
     private static function centreDuties(array $names, array $slotRooms, array $reserves, array $roster, array $deputyMap): array
     {
         $out = [];
@@ -329,7 +343,7 @@ class DutyService
             $rooms = array_values(array_filter($slotRooms, fn ($r) => $r['centre'] === $n));
             $out[] = ['centre' => $n, 'rooms' => count($rooms), 'students' => array_sum(array_column($rooms, 'students')),
                 'deputy' => $n !== null ? ($deputyMap[$n] ?? null) : null,
-                'reserve_required' => $roster['reserve_per_slot'], 'reserves' => []];
+                'reserve_required' => self::centreReserves(count($rooms), $roster), 'reserves' => []];
         }
         $loose = [];
         foreach ($reserves as $a) {
@@ -1258,7 +1272,7 @@ class DutyService
                 // centre are given to centres that still need one.
                 $centreNames = self::slotCentres($slotRooms);
                 $centreBuckets = ['RESERVE' => []];
-                foreach (['RESERVE' => $roster['reserve_per_slot']] as $role => $per) {
+                foreach (['RESERVE'] as $role) {
                     $haveC = array_fill(0, count($centreNames), 0);
                     $looseC = [];
                     foreach ($manual[$k] ?? [] as $a) {
@@ -1273,7 +1287,7 @@ class DutyService
                         }
                     }
                     foreach ($centreNames as $i => $c) {
-                        $need = $per - $haveC[$i];
+                        $need = self::centreReserves(count(array_filter($slotRooms, fn ($r) => $r['centre'] === $c)), $roster) - $haveC[$i];
                         while ($need > 0 && $looseC) {
                             $a = array_shift($looseC);
                             if ($c !== null) {
