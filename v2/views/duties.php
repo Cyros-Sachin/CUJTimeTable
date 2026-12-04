@@ -22,6 +22,7 @@
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-roles" type="button" role="tab" data-tab="roles"><i class="bi bi-person-badge me-1"></i>Superintendents <span class="tab-badge" id="badge-roles"></span></button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-settings" type="button" role="tab" data-tab="settings"><i class="bi bi-sliders me-1"></i>Settings &amp; leave</button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attendance" type="button" role="tab" data-tab="attendance"><i class="bi bi-pen me-1"></i>Attendance sheet</button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attfilter" type="button" role="tab" data-tab="attfilter"><i class="bi bi-funnel me-1"></i>Attendance by day / centre</button></li>
 </ul>
 
 <div class="tab-content">
@@ -167,6 +168,32 @@
           <a href="#" id="attendanceExcel" class="btn btn-outline-success btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Attendance sheet (Excel)</a>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-attfilter" role="tabpanel">
+    <div class="card-surface p-3">
+      <h3 class="h6 fw-semibold mb-1"><i class="bi bi-funnel me-1"></i>Attendance sheet for a day, session or centre</h3>
+      <div class="small text-muted mb-3">All choices are optional: leave one on "All" to include everything for it.</div>
+      <div class="row g-3 align-items-end">
+        <div class="col-12 col-md-3">
+          <label class="form-label" for="attDate">Day</label>
+          <select class="form-select" id="attDate"><option value="">All days</option></select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label" for="attSlot">Session</label>
+          <select class="form-select" id="attSlot"><option value="">All sessions</option></select>
+        </div>
+        <div class="col-12 col-md-3">
+          <label class="form-label" for="attCentre">Centre</label>
+          <select class="form-select" id="attCentre"><option value="">All centres</option></select>
+        </div>
+        <div class="col-12 col-md-3 d-flex flex-wrap gap-2">
+          <a href="#" id="attFilterPdf" class="btn btn-outline-primary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>PDF</a>
+          <a href="#" id="attFilterExcel" class="btn btn-outline-success btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Excel</a>
+        </div>
+      </div>
+      <div class="small text-muted mt-3" id="attFilterInfo"></div>
     </div>
   </div>
 </div>

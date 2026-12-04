@@ -340,27 +340,57 @@ class DutyController
         Response::streamPdf($pdf, 'CUJ_Duty_Chart_' . self::fileLabel($overview['cycle']) . '.pdf', false);
     }
 
+    /**
+     * Optional attendance filter from ?date=YYYY-MM-DD&slot_id=&centre=; throws when no page matches.
+     * @return array{0: array{date:?string, slot_id:?int, centre:?string}, 1: string} the filter and a file-name suffix
+     */
+    private static function attendanceFilter(Request $request, array $overview): array
+    {
+        $q = $request->query;
+        $date = is_string($q['date'] ?? null) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $q['date']) ? $q['date'] : null;
+        $slotId = isset($q['slot_id']) && ctype_digit((string) $q['slot_id']) ? (int) $q['slot_id'] : null;
+        $centre = is_string($q['centre'] ?? null) && trim($q['centre']) !== '' ? trim($q['centre']) : null;
+        $filter = ['date' => $date, 'slot_id' => $slotId, 'centre' => $centre];
+        $pages = DutyAttendanceService::pages($overview, $filter);
+        if (!$pages) {
+            throw new HttpException(404, 'NOT_FOUND', 'No attendance sheet matches this day / session / centre');
+        }
+        $suffix = '';
+        if ($date !== null) {
+            $suffix .= '_' . ddmmyyyy($date);
+        }
+        if ($slotId !== null) {
+            $suffix .= '_' . DutyAttendanceService::sessionName($pages[0]['s']);
+        }
+        if ($centre !== null) {
+            $suffix .= '_' . $centre;
+        }
+        return [$filter, trim((string) preg_replace('/[^a-z0-9]+/i', '_', $suffix), '_')];
+    }
+
     public function attendancePdf(Request $request): void
     {
         $user = Auth::requireRole('EXAM_CELL');
         $overview = self::overviewWithDuties($request);
+        [$filter, $suffix] = self::attendanceFilter($request, $overview);
         $extras = pdf_extras($user, $request->query);
-        $pdf = PdfService::renderDutyAttendancePdf($overview, $extras);
-        AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE', 'duty_rosters', (string) $overview['roster']['id'], ['serial' => $extras['serial']], $request->ip);
-        Response::streamPdf($pdf, 'CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . '.pdf', false);
+        $pdf = PdfService::renderDutyAttendancePdf($overview, $extras, $filter);
+        AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE', 'duty_rosters', (string) $overview['roster']['id'], ['serial' => $extras['serial']] + $filter, $request->ip);
+        Response::streamPdf($pdf, 'CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . ($suffix !== '' ? '_' . $suffix : '') . '.pdf', false);
     }
 
     public function attendanceExcel(Request $request): void
     {
         $user = Auth::requireRole('EXAM_CELL');
         $overview = self::overviewWithDuties($request);
-        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx(DutyAttendanceService::workbook($overview));
-        AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE_EXCEL', 'duty_rosters', (string) $overview['roster']['id'], null, $request->ip);
+        [$filter, $suffix] = self::attendanceFilter($request, $overview);
+        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx(DutyAttendanceService::workbook($overview, $filter));
+        AuditService::log((int) $user['id'], 'DUTY_EXPORT_ATTENDANCE_EXCEL', 'duty_rosters', (string) $overview['roster']['id'], $filter, $request->ip);
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
         header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        header('Content-Disposition: attachment; filename="CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . '.xlsx"');
+        header('Content-Disposition: attachment; filename="CUJ_Invigilator_Attendance_' . self::fileLabel($overview['cycle']) . ($suffix !== '' ? '_' . $suffix : '') . '.xlsx"');
         header('Cache-Control: no-store');
         $writer->save('php://output');
         exit;

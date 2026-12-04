@@ -193,11 +193,11 @@ class PdfService
     }
 
     /** Invigilator attendance sheets: one page per centre per session, plus one per re-appear session. */
-    public static function renderDutyAttendancePdf(array $overview, array $extras = []): string
+    public static function renderDutyAttendancePdf(array $overview, array $extras = [], array $filter = []): string
     {
         $html = View::renderPartial('pdf/duty-attendance', self::brandingParams() + [
             'cycle' => $overview['cycle'],
-            'pages' => DutyAttendanceService::pages($overview),
+            'pages' => DutyAttendanceService::pages($overview, $filter),
             'superintendent' => $overview['superintendent'] ?? null,
             'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
             'serial' => $extras['serial'] ?? null,

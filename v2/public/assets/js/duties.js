@@ -1202,11 +1202,65 @@ async function saveSettings(e) {
 
 // ---- Boot -------------------------------------------------------------------------------
 
+// ---- Attendance sheet by day / session / centre ---------------------------------------
+
+/** Every attendance page (centre x session) of the roster, as the server builds them. */
+function attendancePages() {
+  const pages = [];
+  (overview.slots || []).forEach((s) => {
+    const centres = s.has_seating && s.centres && s.centres.length ? s.centres.map((c) => c.centre || 'All rooms') : ['All rooms'];
+    centres.forEach((c) => pages.push({ date: s.exam_date, slot: String(s.time_slot_id), label: s.time_slot_label, centre: c }));
+  });
+  (overview.reappear || []).forEach((r) => pages.push({ date: r.exam_date, slot: String(r.time_slot_id), label: r.time_slot_label, centre: r.centre || 'Re-appear Examination' }));
+  return pages;
+}
+
+function fillAttSelect(id, options, allLabel) {
+  const sel = $(id);
+  const current = sel.value;
+  sel.innerHTML = '';
+  sel.appendChild(el('option', { value: '' }, allLabel));
+  options.forEach(([value, label]) => sel.appendChild(el('option', { value }, label)));
+  sel.value = options.some(([v]) => v === current) ? current : '';
+}
+
+/** Refill the choices so each list only offers what exists with the other choices, then update the links. */
+function renderAttendanceFilter() {
+  if (!overview) return;
+  const all = attendancePages();
+  const date = $('attDate').value;
+  const slot = $('attSlot').value;
+  const centre = $('attCentre').value;
+  const match = (p, skip) => (skip === 'date' || !date || p.date === date)
+    && (skip === 'slot' || !slot || p.slot === slot) && (skip === 'centre' || !centre || p.centre === centre);
+  const uniq = (rows) => [...new Map(rows).entries()];
+
+  const dates = uniq(all.filter((p) => match(p, 'date')).map((p) => [p.date, ddmmyyyy(p.date)])).sort((a, b) => a[0].localeCompare(b[0]));
+  fillAttSelect('attDate', dates, 'All days');
+  const slots = uniq(all.filter((p) => match(p, 'slot')).map((p) => [p.slot, p.label]));
+  fillAttSelect('attSlot', slots, 'All sessions');
+  const centres = uniq(all.filter((p) => match(p, 'centre')).map((p) => [p.centre, p.centre])).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }));
+  fillAttSelect('attCentre', centres, 'All centres');
+
+  const f = { cycle_id: cycleId, date: $('attDate').value || null, slot_id: $('attSlot').value || null, centre: $('attCentre').value || null };
+  const count = all.filter((p) => (!f.date || p.date === f.date) && (!f.slot_id || p.slot === f.slot_id) && (!f.centre || p.centre === f.centre)).length;
+  const ok = overview.totals.assigned > 0 && count > 0;
+  const q = buildQuery(f);
+  [['attFilterPdf', `/api/duties/attendance-pdf${q}`], ['attFilterExcel', `/api/duties/attendance-excel${q}`]].forEach(([id, href]) => {
+    $(id).href = ok ? href : '#';
+    $(id).classList.toggle('disabled', !ok);
+  });
+  $('attFilterInfo').textContent = overview.totals.assigned > 0
+    ? `${count} attendance page${count === 1 ? '' : 's'} (one per centre per session).`
+    : 'No duties assigned yet. Generate the roster first.';
+}
+
 async function load() {
   if (!cycleId) return;
   history.replaceState(null, '', '/duties' + buildQuery({ cycle_id: cycleId }));
   overview = (await apiGet(`/duties${buildQuery({ cycle_id: cycleId })}`)).data;
   renderHeader();
+  renderAttendanceFilter();
   renderStats();
   renderRoles();
   renderSlots();
@@ -1251,6 +1305,13 @@ async function init() {
     downloadPdfWithOptions($(id).getAttribute('href'));
   }));
   ['exportExcel', 'attendanceExcel'].forEach((id) => $(id).addEventListener('click', (e) => { if ($(id).classList.contains('disabled')) e.preventDefault(); }));
+  ['attDate', 'attSlot', 'attCentre'].forEach((id) => $(id).addEventListener('change', renderAttendanceFilter));
+  $('attFilterPdf').addEventListener('click', (e) => {
+    e.preventDefault();
+    if ($('attFilterPdf').classList.contains('disabled')) return;
+    downloadPdfWithOptions($('attFilterPdf').getAttribute('href'));
+  });
+  $('attFilterExcel').addEventListener('click', (e) => { if ($('attFilterExcel').classList.contains('disabled')) e.preventDefault(); });
 
   await Promise.all([load(), renderUnavailability()]);
 }

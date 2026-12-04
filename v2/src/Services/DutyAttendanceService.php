@@ -29,8 +29,9 @@ class DutyAttendanceService
      * @return list<array{s:array, centre:string, rooms:list<array{room:string, codes:list<string>, lines:list<array{0:string,1:string,2:string,3:int|string}>, students:int, invigilators:array, required:int}>,
      *              reserves:array, reserve_required:int, deputy:?array, reappear:bool, unroomed:array, students:int}>
      *         in date / session order, regular sessions before the re-appear session of the same time.
+     * @param array{date?:?string, slot_id?:?int, centre?:?string} $filter optional: keep only that date / session / centre
      */
-    public static function pages(array $overview): array
+    public static function pages(array $overview, array $filter = []): array
     {
         $pages = [];
         foreach ($overview['slots'] as $s) {
@@ -63,12 +64,22 @@ class DutyAttendanceService
                     'invigilators' => $rs['invigilators'], 'required' => max(1, count($rs['invigilators']))]],
                 'reserves' => [], 'reserve_required' => 0, 'deputy' => $rs['deputy'] ?? null, 'reappear' => true, 'unroomed' => []];
         }
+        $pages = array_values(array_filter($pages, fn ($p) =>
+            (empty($filter['date']) || $p['s']['exam_date'] === $filter['date'])
+            && (empty($filter['slot_id']) || (int) $p['s']['time_slot_id'] === (int) $filter['slot_id'])
+            && (!isset($filter['centre']) || $filter['centre'] === null || mb_strtolower(self::centreLabel($p)) === mb_strtolower($filter['centre']))));
         usort($pages, fn ($a, $b) => $a['when'] <=> $b['when']);
         foreach ($pages as &$p) {
             $p['students'] = array_sum(array_column($p['rooms'], 'students'));
         }
         unset($p);
         return $pages;
+    }
+
+    /** The centre a page is for, as shown in the filter: "All rooms" for a session without seating. */
+    public static function centreLabel(array $page): string
+    {
+        return $page['centre'] !== '' ? $page['centre'] : 'All rooms';
     }
 
     /** Course lines for a re-appear session, from its papers (each already one programme + semester). */
@@ -83,7 +94,7 @@ class DutyAttendanceService
      * One sheet, one row per invigilator; room figures are merged over the room's rows. Each
      * centre / session block starts on a new printed page with the column headings repeated.
      */
-    public static function workbook(array $overview): Spreadsheet
+    public static function workbook(array $overview, array $filter = []): Spreadsheet
     {
         $wb = new Spreadsheet();
         $wb->getDefaultStyle()->getFont()->setName('Arial')->setSize(10);
@@ -114,7 +125,7 @@ class DutyAttendanceService
 
         $r = 2;
         $roomCols = ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'S', 'T', 'U', 'V', 'X']; // merged over a room's invigilator rows
-        foreach (self::pages($overview) as $pi => $pg) {
+        foreach (self::pages($overview, $filter) as $pi => $pg) {
             $s = $pg['s'];
             $base = [ddmmyyyy($s['exam_date']), $s['weekday'], self::sessionName($s), $pg['centre'] !== '' ? $pg['centre'] : 'All rooms'];
             $first = $r;
