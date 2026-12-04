@@ -232,6 +232,27 @@ class PdfService
         return $mpdf->Output('', 'S');
     }
 
+    /** Programme x semester tick list (which semesters of each programme have papers), landscape. */
+    public static function renderSemesterMatrixPdf(array $params): string
+    {
+        $html = View::renderPartial('pdf/semester-matrix', self::brandingParams() + [
+            'cycleTitle' => $params['cycleTitle'],
+            'cycleMonthYear' => $params['cycleMonthYear'],
+            'semesters' => $params['semesters'],
+            'rows' => $params['rows'],
+            'part' => $params['part'] ?? null,
+            'issuedOn' => $params['issuedOn'] ?? date('Y-m-d'),
+            'serial' => $params['serial'] ?? null,
+            'note' => $params['note'] ?? null,
+            'tag' => $params['tag'] ?? null,
+        ]);
+
+        $mpdf = self::newMpdf('A4-L', ['margin_left' => 12, 'margin_right' => 12, 'margin_top' => 12, 'margin_bottom' => 14]);
+        $mpdf->SetHTMLFooter('<div style="text-align:center;font-size:9px;">Page {PAGENO} of {nbpg}</div>');
+        $mpdf->WriteHTML($html);
+        return $mpdf->Output('', 'S');
+    }
+
     public static function renderOverallPdf(array $params): string
     {
         $html = View::renderPartial('pdf/overall', [

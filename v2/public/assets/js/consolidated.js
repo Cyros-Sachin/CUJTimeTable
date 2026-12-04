@@ -39,11 +39,16 @@ function updateExportLinks() {
   const f = buildQuery(filtersForExport());
   document.getElementById('exportExcel').href = `/api/consolidated/excel${f}`;
   document.getElementById('exportZip').href = `/api/consolidated/zip${f}`;
+  const sep = f ? '&' : '?';
+  document.getElementById('exportSemAll').href = `/api/consolidated/semester-pdf${f}`;
+  document.getElementById('exportSemOdd').href = `/api/consolidated/semester-pdf${f}${sep}part=odd`;
+  document.getElementById('exportSemEven').href = `/api/consolidated/semester-pdf${f}${sep}part=even`;
 }
 
 async function init() {
   meta = (await apiGet('/meta')).data;
   bindPdfDownload(document.getElementById('exportZip'));
+  ['exportSemAll', 'exportSemOdd', 'exportSemEven'].forEach((id) => bindPdfDownload(document.getElementById(id)));
 
   if (!state.cycle_id && meta.cycles[0]) state.cycle_id = meta.cycles[0].id;
   fillSelect(document.getElementById('cycleSelect'), meta.cycles.map((c) => ({ value: c.id, label: `${c.title} – ${c.month_year}` })), 'Select exam cycle…');

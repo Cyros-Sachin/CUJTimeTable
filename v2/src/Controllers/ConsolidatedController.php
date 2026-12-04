@@ -116,6 +116,70 @@ class ConsolidatedController
         Response::streamPdf($pdfBinary, 'CUJ_Overall_Datesheet.pdf', false);
     }
 
+    /**
+     * Programme x semester tick list: for every programme in the filtered entries, which semesters
+     * have papers (regular, or re-appear only). part=odd / part=even keeps alternate rows of the
+     * full list (Sr. No. 1, 3, 5... or 2, 4, 6...), each renumbered from 1.
+     */
+    public function semesterPdf(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $filters = self::filters($request);
+        $part = $request->query['part'] ?? null;
+        $part = in_array($part, ['odd', 'even'], true) ? $part : null;
+        unset($filters['part']);
+        $rows = EntryService::listAllEntriesForExport($user, $filters);
+        if (!$rows) {
+            throw new HttpException(404, 'NOT_FOUND', 'No entries match these filters');
+        }
+
+        $programs = [];
+        $semSeen = [];
+        foreach ($rows as $r) {
+            $key = $r['department_name'] . "\x1f" . $r['program_name'];
+            $programs[$key] ??= ['department_name' => $r['department_name'], 'program_name' => $r['program_name'], 'sems' => []];
+            $sem = (int) $r['semester'];
+            $semSeen[$sem] = true;
+            if ($r['exam_type'] === 'REGULAR') {
+                $programs[$key]['sems'][$sem] = 'Y';
+            } elseif (!isset($programs[$key]['sems'][$sem])) {
+                $programs[$key]['sems'][$sem] = 'R';
+            }
+        }
+        ksort($programs, SORT_STRING);
+
+        // Columns: odd semesters (1-9) for an odd cycle, even (2-10) for an even one, else every one up to the highest.
+        $sems = array_keys($semSeen);
+        $max = max($sems);
+        $allOdd = !array_filter($sems, fn ($s) => $s % 2 === 0);
+        $allEven = !array_filter($sems, fn ($s) => $s % 2 === 1);
+        if ($allOdd) {
+            $columns = range(1, max(9, $max), 2);
+        } elseif ($allEven) {
+            $columns = range(2, max(10, $max), 2);
+        } else {
+            $columns = range(1, $max);
+        }
+
+        $list = array_values($programs);
+        if ($part !== null) {
+            $keep = $part === 'odd' ? 0 : 1;
+            $list = array_values(array_filter($list, fn ($i) => $i % 2 === $keep, ARRAY_FILTER_USE_KEY));
+        }
+
+        $extras = pdf_extras($user, $request->query);
+        $pdfBinary = PdfService::renderSemesterMatrixPdf([
+            'cycleTitle' => $rows[0]['cycle_title'], 'cycleMonthYear' => $rows[0]['cycle_month_year'],
+            'semesters' => $columns, 'rows' => $list, 'part' => $part,
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'), 'serial' => $extras['serial'], 'note' => $extras['note'], 'tag' => $extras['tag'],
+        ]);
+
+        AuditService::log((int) $user['id'], 'EXPORT_PDF_SEMESTERS', 'consolidated', null, $filters + ['part' => $part, 'serial' => $extras['serial']], $request->ip);
+
+        $name = 'CUJ_Programme_Semesters' . ($part === 'odd' ? '_List_1' : ($part === 'even' ? '_List_2' : '')) . '.pdf';
+        Response::streamPdf($pdfBinary, $name, true);
+    }
+
     public function zip(Request $request): void
     {
         $user = Auth::requireRole('EXAM_CELL');

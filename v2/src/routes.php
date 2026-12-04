@@ -66,6 +66,7 @@ $router->get('/api/datesheets', [DateSheetController::class, 'index']);
 $router->get('/api/consolidated/excel', [ConsolidatedController::class, 'excel']);
 $router->get('/api/consolidated/pdf', [ConsolidatedController::class, 'pdf']);
 $router->get('/api/consolidated/zip', [ConsolidatedController::class, 'zip']);
+$router->get('/api/consolidated/semester-pdf', [ConsolidatedController::class, 'semesterPdf']);
 $router->get('/api/consolidated', [ConsolidatedController::class, 'index']);
 
 // ---- Admin: master data (EXAM_CELL) --------------------------------------

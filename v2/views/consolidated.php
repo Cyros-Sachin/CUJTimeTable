@@ -5,6 +5,14 @@
   <div class="d-flex gap-2">
     <a href="#" id="exportExcel" class="btn btn-outline-secondary btn-sm"><i class="bi bi-file-earmark-spreadsheet me-1"></i>Export Excel</a>
     <a href="#" id="exportZip" class="btn btn-outline-secondary btn-sm"><i class="bi bi-file-earmark-pdf me-1"></i>Download all PDFs</a>
+    <div class="dropdown">
+      <button type="button" class="btn btn-outline-secondary btn-sm dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-ui-checks-grid me-1"></i>Programme semesters PDF</button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        <li><a class="dropdown-item" href="#" id="exportSemAll">Full list</a></li>
+        <li><a class="dropdown-item" href="#" id="exportSemOdd">List 1 (Sr. No. 1, 3, 5&hellip;)</a></li>
+        <li><a class="dropdown-item" href="#" id="exportSemEven">List 2 (Sr. No. 2, 4, 6&hellip;)</a></li>
+      </ul>
+    </div>
   </div>
 </div>
 
