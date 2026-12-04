@@ -23,6 +23,7 @@
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-settings" type="button" role="tab" data-tab="settings"><i class="bi bi-sliders me-1"></i>Settings &amp; leave</button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attendance" type="button" role="tab" data-tab="attendance"><i class="bi bi-pen me-1"></i>Attendance sheet</button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attfilter" type="button" role="tab" data-tab="attfilter"><i class="bi bi-funnel me-1"></i>Attendance by day / centre</button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-csummary" type="button" role="tab" data-tab="csummary"><i class="bi bi-clipboard-data me-1"></i>Supdt. &amp; deputy summary</button></li>
 </ul>
 
 <div class="tab-content">
@@ -194,6 +195,23 @@
         </div>
       </div>
       <div class="small text-muted mt-3" id="attFilterInfo"></div>
+    </div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-csummary" role="tabpanel">
+    <div class="card-surface p-3">
+      <div class="d-flex flex-wrap align-items-end justify-content-between gap-3 mb-3">
+        <div>
+          <h3 class="h6 fw-semibold mb-1"><i class="bi bi-clipboard-data me-1"></i>Centre summary for the Superintendent and Deputy Superintendents</h3>
+          <div class="small text-muted">Date-wise, per session: rooms, papers, students, invigilators and reserves. The Superintendent's copy covers every centre;
+            each Deputy's copy covers only their own centre, with a column to sign.</div>
+        </div>
+        <div style="min-width: 220px;">
+          <label class="form-label small mb-1" for="csDate">Day (optional)</label>
+          <select class="form-select form-select-sm" id="csDate"><option value="">All days</option></select>
+        </div>
+      </div>
+      <div id="csWrap"></div>
     </div>
   </div>
 </div>

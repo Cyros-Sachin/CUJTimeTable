@@ -368,6 +368,48 @@ class DutyController
         return [$filter, trim((string) preg_replace('/[^a-z0-9]+/i', '_', $suffix), '_')];
     }
 
+    /**
+     * Date-wise counts per centre. ?for=supdt (all centres, for the Superintendent), ?for=deputies (one
+     * page per Deputy, own centre) or ?for=centre&centre=X (that centre's Deputy); optional ?date=YYYY-MM-DD.
+     */
+    public function centreSummaryPdf(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = self::overviewWithDuties($request);
+        $q = $request->query;
+        $for = in_array($q['for'] ?? null, ['supdt', 'deputies', 'centre'], true) ? $q['for'] : 'supdt';
+        $date = is_string($q['date'] ?? null) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $q['date']) ? $q['date'] : null;
+        $base = ['date' => $date];
+
+        $sections = [];
+        if ($for === 'supdt') {
+            $sections[] = ['for' => 'Superintendent', 'person' => $overview['superintendent'] ?? null, 'centre' => null,
+                'rows' => DutyAttendanceService::centreSummary($overview, $base)];
+        } else {
+            $want = $for === 'centre' && is_string($q['centre'] ?? null) ? mb_strtolower(trim($q['centre'])) : null;
+            foreach ($overview['centre_deputies'] as $c) {
+                if (!$c['in_use'] || ($want !== null && mb_strtolower($c['centre']) !== $want)) {
+                    continue;
+                }
+                $rows = DutyAttendanceService::centreSummary($overview, $base + ['centre' => $c['centre']]);
+                if ($rows || $want !== null) {
+                    $sections[] = ['for' => 'Deputy Superintendent', 'person' => $c['deputy'], 'centre' => $c['centre'], 'rows' => $rows];
+                }
+            }
+        }
+        if (!$sections || ($for === 'supdt' && !$sections[0]['rows'])) {
+            throw new HttpException(404, 'NOT_FOUND', 'Nothing to show for this choice' . ($date !== null ? ' on ' . ddmmyyyy($date) : ''));
+        }
+
+        $extras = pdf_extras($user, $q);
+        $pdf = PdfService::renderCentreSummaryPdf($overview, $sections, $date !== null ? ddmmyyyy($date) . ' (' . weekday_of($date) . ')' : null, $extras);
+        AuditService::log((int) $user['id'], 'DUTY_EXPORT_CENTRE_SUMMARY', 'duty_rosters', (string) $overview['roster']['id'],
+            ['for' => $for, 'centre' => $q['centre'] ?? null, 'date' => $date, 'serial' => $extras['serial']], $request->ip);
+        $who = $for === 'supdt' ? 'Superintendent' : ($for === 'deputies' ? 'All_Deputies' : 'Deputy_' . $sections[0]['centre']);
+        $name = 'CUJ_Centre_Summary_' . $who . ($date !== null ? '_' . ddmmyyyy($date) : '') . '_' . self::fileLabel($overview['cycle']);
+        Response::streamPdf($pdf, trim((string) preg_replace('/[^a-z0-9]+/i', '_', $name), '_') . '.pdf', false);
+    }
+
     public function attendancePdf(Request $request): void
     {
         $user = Auth::requireRole('EXAM_CELL');

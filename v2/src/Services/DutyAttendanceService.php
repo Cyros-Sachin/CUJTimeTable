@@ -76,6 +76,36 @@ class DutyAttendanceService
         return $pages;
     }
 
+    /**
+     * Counts per centre per session for the Superintendent / Deputy summary, from the attendance pages:
+     * rooms, papers, students, invigilators posted / needed, reserves posted / needed.
+     * @return list<array{date:string, weekday:string, session:string, label:string, centre:string, deputy:?string, reappear:bool,
+     *              rooms:int, papers:int, students:int, inv:int, inv_need:int, res:int, res_need:int}>
+     */
+    public static function centreSummary(array $overview, array $filter = []): array
+    {
+        $out = [];
+        foreach (self::pages($overview, $filter) as $p) {
+            $s = $p['s'];
+            $codes = [];
+            $inv = count($p['unroomed']);
+            $need = 0;
+            $rooms = 0;
+            foreach ($p['rooms'] as $r) {
+                $rooms += $r['room'] !== '' ? 1 : 0;
+                $codes = array_merge($codes, $r['codes']);
+                $inv += count($r['invigilators']);
+                $need += (int) $r['required'];
+            }
+            $out[] = ['date' => $s['exam_date'], 'weekday' => (string) ($s['weekday'] ?? weekday_of($s['exam_date'])),
+                'session' => self::sessionName($s), 'label' => (string) $s['time_slot_label'], 'centre' => self::centreLabel($p),
+                'deputy' => $p['deputy']['name'] ?? null, 'reappear' => $p['reappear'],
+                'rooms' => $rooms, 'papers' => count(array_unique($codes)), 'students' => (int) $p['students'],
+                'inv' => $inv, 'inv_need' => $need, 'res' => count($p['reserves']), 'res_need' => (int) $p['reserve_required']];
+        }
+        return $out;
+    }
+
     /** The centre a page is for, as shown in the filter: "All rooms" for a session without seating. */
     public static function centreLabel(array $page): string
     {

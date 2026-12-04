@@ -210,6 +210,26 @@ class PdfService
         return $mpdf->Output('', 'S');
     }
 
+    /** Date-wise counts per centre: one section for the Superintendent (all centres) and / or one per Deputy (own centre). */
+    public static function renderCentreSummaryPdf(array $overview, array $sections, ?string $dateLabel, array $extras = []): string
+    {
+        $html = View::renderPartial('pdf/centre-summary', self::brandingParams() + [
+            'cycle' => $overview['cycle'],
+            'sections' => $sections,
+            'superintendent' => $overview['superintendent'] ?? null,
+            'dateLabel' => $dateLabel,
+            'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
+            'serial' => $extras['serial'] ?? null,
+            'note' => $extras['note'] ?? null,
+            'tag' => $extras['tag'] ?? null,
+        ]);
+        $mpdf = self::newMpdf('A4', ['margin_left' => 10, 'margin_right' => 10, 'margin_top' => 10, 'margin_bottom' => 12, 'margin_footer' => 5]);
+        self::draftWatermark($mpdf, $overview['roster']);
+        $mpdf->SetHTMLFooter('<div style="text-align:center;font-size:7.5pt;">Centre Summary &middot; ' . e($overview['cycle']['title'] . ' - ' . $overview['cycle']['month_year']) . ' &middot; Page {PAGENO} of {nbpg}</div>');
+        $mpdf->WriteHTML($html);
+        return $mpdf->Output('', 'S');
+    }
+
     /** One duty letter per staff member, each starting on a new page. */
     public static function renderDutyLettersPdf(array $overview, array $staff, array $extras = []): string
     {

@@ -1255,12 +1255,69 @@ function renderAttendanceFilter() {
     : 'No duties assigned yet. Generate the roster first.';
 }
 
+// ---- Superintendent / Deputy centre summary ----------------------------------------------
+
+function csDownload(params) {
+  const href = `/api/duties/centre-summary-pdf${buildQuery({ cycle_id: cycleId, date: $('csDate').value || null, ...params })}`;
+  downloadPdfWithOptions(href);
+}
+
+function renderCentreSummary() {
+  if (!overview) return;
+  const wrap = $('csWrap');
+  wrap.innerHTML = '';
+  if (overview.totals.assigned === 0) {
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No duties assigned yet. Generate the roster first.'));
+    return;
+  }
+  const dates = [...new Set([...(overview.slots || []), ...(overview.reappear || [])].map((s) => s.exam_date))].sort();
+  const sel = $('csDate');
+  const current = sel.value;
+  sel.innerHTML = '';
+  sel.appendChild(el('option', { value: '' }, 'All days'));
+  dates.forEach((d) => sel.appendChild(el('option', { value: d }, ddmmyyyy(d))));
+  sel.value = dates.includes(current) ? current : '';
+
+  const btn = (label, params, cls = 'btn-outline-primary') => el('button', { type: 'button', class: `btn btn-sm ${cls}`, onclick: () => csDownload(params) },
+    [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), label]);
+
+  const s = overview.superintendent;
+  wrap.appendChild(el('div', { class: 'border rounded p-3 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2' }, [
+    el('div', {}, [
+      el('div', { class: 'small text-muted' }, 'Superintendent (all centres)'),
+      el('div', { class: 'fw-semibold' }, s ? s.name : 'Not assigned yet'),
+    ]),
+    btn('Superintendent summary', { for: 'supdt' }, 'btn-primary'),
+  ]));
+
+  const centres = (overview.centre_deputies || []).filter((c) => c.in_use);
+  if (!centres.length) {
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No centres yet (upload the seating first).'));
+    return;
+  }
+  wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
+    el('div', { class: 'fw-semibold' }, 'Deputy Superintendents (own centre each)'),
+    btn('All deputies in one PDF', { for: 'deputies' }, 'btn-outline-secondary'),
+  ]));
+  wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table align-middle mb-0' }, [
+    el('thead', {}, el('tr', {}, ['Centre', 'Deputy Superintendent', 'Days', 'Sessions', ''].map((h) => el('th', {}, h)))),
+    el('tbody', {}, centres.map((c) => el('tr', {}, [
+      el('td', { class: 'fw-semibold' }, c.centre),
+      el('td', {}, c.deputy ? c.deputy.name : el('span', { class: 'text-danger' }, 'Not assigned')),
+      el('td', {}, String(c.days)),
+      el('td', {}, String(c.sessions)),
+      el('td', { class: 'text-end' }, btn('Summary', { for: 'centre', centre: c.centre })),
+    ]))),
+  ])));
+}
+
 async function load() {
   if (!cycleId) return;
   history.replaceState(null, '', '/duties' + buildQuery({ cycle_id: cycleId }));
   overview = (await apiGet(`/duties${buildQuery({ cycle_id: cycleId })}`)).data;
   renderHeader();
   renderAttendanceFilter();
+  renderCentreSummary();
   renderStats();
   renderRoles();
   renderSlots();

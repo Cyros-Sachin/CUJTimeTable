@@ -143,6 +143,7 @@ $router->get('/api/duties/candidates', [DutyController::class, 'candidates']);
 $router->get('/api/duties/excel', [DutyController::class, 'excel']);
 $router->get('/api/duties/chart-pdf', [DutyController::class, 'chartPdf']);
 $router->get('/api/duties/attendance-pdf', [DutyController::class, 'attendancePdf']);
+$router->get('/api/duties/centre-summary-pdf', [DutyController::class, 'centreSummaryPdf']);
 $router->get('/api/duties/attendance-excel', [DutyController::class, 'attendanceExcel']);
 $router->get('/api/duties/letters-pdf', [DutyController::class, 'lettersPdf']);
 $router->post('/api/duties/letters/email', [DutyController::class, 'emailLetter']);
