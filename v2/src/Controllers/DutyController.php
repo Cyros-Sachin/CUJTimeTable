@@ -13,6 +13,7 @@ use App\Services\AuditService;
 use App\Services\DutyAttendanceService;
 use App\Services\DutyExportService;
 use App\Services\DutyLetterMailService;
+use App\Services\DutyRemunerationService;
 use App\Services\DutyService;
 use App\Services\PdfService;
 use App\Services\SeatingService;
@@ -56,7 +57,7 @@ class DutyController
     public function index(Request $request): void
     {
         Auth::requireRole('EXAM_CELL');
-        Response::json(DutyLetterMailService::annotate(DutyService::overview(self::cycleId($request))));
+        Response::json(DutyRemunerationService::annotate(DutyLetterMailService::annotate(DutyService::overview(self::cycleId($request)))));
     }
 
     /**
@@ -74,6 +75,49 @@ class DutyController
         self::audit($user, 'DUTY_EMAIL_LETTER', (string) $overview['roster']['id'],
             ['staff_id' => $data['staff_id'], 'status' => $status['status'], 'error' => $status['error'], 'cc' => $cc], $request);
         Response::json($status);
+    }
+
+    /** Reserve duties count for remuneration unless reserve=0 / false is sent. */
+    private static function withReserve(Request $request): bool
+    {
+        return !in_array($request->input('reserve'), [false, 0, '0', 'false'], true);
+    }
+
+    /** Emails one person their filled-in remuneration form; called once per person, like emailLetter(). */
+    public function emailRemuneration(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = self::overviewWithDuties($request);
+        $data = Validator::validate($request->all(), ['staff_id' => ['required', 'int', 'min:1']]);
+        $withReserve = self::withReserve($request);
+        $status = DutyRemunerationService::send($overview, $data['staff_id'], $withReserve, (int) $user['id']);
+        self::audit($user, 'DUTY_EMAIL_REMUNERATION', (string) $overview['roster']['id'],
+            ['staff_id' => $data['staff_id'], 'reserve' => $withReserve, 'status' => $status['status'], 'error' => $status['error']], $request);
+        Response::json($status);
+    }
+
+    /** Remuneration forms of everyone whose duties are all over; ?staff_id= limits it to one person. */
+    public function remunerationPdf(Request $request): void
+    {
+        $user = Auth::requireRole('EXAM_CELL');
+        $overview = self::overviewWithDuties($request);
+        $withReserve = self::withReserve($request);
+        $staffId = (int) $request->queryParam('staff_id');
+        $forms = [];
+        foreach ($overview['staff_load'] as $person) {
+            if (($staffId === 0 || $person['staff_id'] === $staffId) && DutyRemunerationService::isComplete($person, $withReserve)) {
+                $forms[] = DutyRemunerationService::form($person, $withReserve);
+            }
+        }
+        if (!$forms) {
+            throw new HttpException(404, 'NOT_FOUND', $staffId ? 'This staff member has not completed their duties' : 'Nobody has completed all their duties yet');
+        }
+        $pdf = PdfService::renderRemunerationPdf($overview, $forms);
+        self::audit($user, 'DUTY_EXPORT_REMUNERATION', (string) $overview['roster']['id'], ['staff' => count($forms), 'reserve' => $withReserve], $request);
+        $name = $staffId
+            ? 'CUJ_Remuneration_Form_' . preg_replace('/[^a-z0-9]+/i', '_', $forms[0]['person']['employee_code']) . '.pdf'
+            : 'CUJ_Remuneration_Forms_' . self::fileLabel($overview['cycle']) . '.pdf';
+        Response::streamPdf($pdf, $name, false);
     }
 
     public function updateSettings(Request $request): void

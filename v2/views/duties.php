@@ -24,6 +24,7 @@
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attendance" type="button" role="tab" data-tab="attendance"><i class="bi bi-pen me-1"></i>Attendance sheet</button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-attfilter" type="button" role="tab" data-tab="attfilter"><i class="bi bi-funnel me-1"></i>Attendance by day / centre</button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-csummary" type="button" role="tab" data-tab="csummary"><i class="bi bi-clipboard-data me-1"></i>Supdt. &amp; deputy summary</button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-remuneration" type="button" role="tab" data-tab="remuneration"><i class="bi bi-cash-coin me-1"></i>Remuneration</button></li>
 </ul>
 
 <div class="tab-content">
@@ -196,6 +197,10 @@
       </div>
       <div class="small text-muted mt-3" id="attFilterInfo"></div>
     </div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-remuneration" role="tabpanel">
+    <div class="card-surface p-3" id="remWrap"></div>
   </div>
 
   <div class="tab-pane fade" id="tab-csummary" role="tabpanel">

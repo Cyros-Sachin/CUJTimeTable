@@ -81,13 +81,16 @@ class DutyLetterMailService
         return sha1((string) json_encode($parts));
     }
 
-    /** @return array<int,array> staff_id => latest log row for the roster */
-    private static function latest(int $rosterId): array
+    /**
+     * @param string $table duty_letter_emails or a log table with the same columns; never user input
+     * @return array<int,array> staff_id => latest log row for the roster
+     */
+    public static function latest(int $rosterId, string $table = 'duty_letter_emails'): array
     {
         $stmt = Db::conn()->prepare(
-            'SELECT t.staff_id, t.email, t.status, t.error, t.duties_hash, t.sent_at
-             FROM duty_letter_emails t
-             JOIN (SELECT staff_id, MAX(id) AS id FROM duty_letter_emails WHERE roster_id = :r GROUP BY staff_id) m ON m.id = t.id'
+            "SELECT t.staff_id, t.email, t.status, t.error, t.duties_hash, t.sent_at
+             FROM {$table} t
+             JOIN (SELECT staff_id, MAX(id) AS id FROM {$table} WHERE roster_id = :r GROUP BY staff_id) m ON m.id = t.id"
         );
         $stmt->execute(['r' => $rosterId]);
         $out = [];
@@ -98,7 +101,7 @@ class DutyLetterMailService
     }
 
     /** @return array{status:?string,sent_at:?string,email:?string,error:?string,changed:bool} */
-    private static function statusFor(?array $row, array $person): array
+    public static function statusFor(?array $row, array $person): array
     {
         if (!$row) {
             return ['status' => null, 'sent_at' => null, 'email' => null, 'error' => null, 'changed' => false];

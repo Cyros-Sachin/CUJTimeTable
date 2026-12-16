@@ -860,15 +860,16 @@ const hasEmail = (l) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((l.email || '').trim()
 const needsLetter = (l) => hasLetter(l) && hasEmail(l)
   && (!l.letter_email?.status || l.letter_email.status === 'FAILED' || l.letter_email.changed);
 
-function letterStatusChip(l) {
-  if (!hasLetter(l)) return '';
-  const s = l.letter_email || {};
+/** Chip for an email log status s = {status, sent_at, email, error, changed} of staff_load row l. */
+function emailStatusChip(l, s) {
   if (!hasEmail(l)) return el('span', { class: 'chip chip-neutral', title: 'Add an email address in Admin > Duty Staff' }, 'No email');
   if (!s.status) return el('span', { class: 'chip chip-neutral' }, 'Not sent');
   if (s.status === 'FAILED') return el('span', { class: 'chip chip-reappear text-danger', title: `${shortStamp(s.sent_at)}: ${s.error || 'Sending failed'}` }, 'Failed');
   if (s.changed) return el('span', { class: 'chip chip-reappear', title: `Sent ${shortStamp(s.sent_at)} to ${s.email}. Duties changed since then, send again.` }, 'Changed since sent');
   return el('span', { class: 'chip chip-open', title: `Sent to ${s.email}` }, `Sent ${shortStamp(s.sent_at)}`);
 }
+
+const letterStatusChip = (l) => (hasLetter(l) ? emailStatusChip(l, l.letter_email || {}) : '');
 
 /** Why emailing is not possible right now, or null when it is. */
 function emailBlockedReason() {
@@ -1071,6 +1072,134 @@ function renderLoad() {
     el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Whole-exam role', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows),
   ])));
+}
+
+// ---- Remuneration forms ----------------------------------------------------------------
+
+let remReserve = true; // count reserve duties
+let remPicked = null; // ticked staff ids; null = start with everyone who still needs the form
+let remSending = false;
+
+/** Paid duties of one person: done so far, still to come. */
+function remDuties(l) {
+  const r = l.remuneration;
+  return { done: r.invigilator + (remReserve ? r.reserve : 0), left: r.invigilator_left + (remReserve ? r.reserve_left : 0) };
+}
+
+function renderRemuneration() {
+  const wrap = $('remWrap');
+  wrap.innerHTML = '';
+  const rate = overview.remuneration_rate;
+  const paid = overview.staff_load.filter((l) => remDuties(l).done + remDuties(l).left > 0);
+  const complete = paid.filter((l) => remDuties(l).left === 0);
+  const waiting = paid.length - complete.length;
+  const sendable = complete.filter(hasEmail);
+  const toSend = (l) => l.remuneration.status !== 'SENT' || l.remuneration.changed;
+  if (!remPicked) remPicked = new Set(sendable.filter(toSend).map((l) => l.staff_id));
+  const picked = sendable.filter((l) => remPicked.has(l.staff_id));
+  const blocked = !overview.mail_configured ? 'Email is not set up on the server (SMTP settings in .env)'
+    : (!isPublished() ? 'Publish the duty roster before emailing the forms' : null);
+  const pdfUrl = (params = {}) => `/api/duties/remuneration-pdf${buildQuery({ cycle_id: cycleId, reserve: remReserve ? 1 : 0, ...params })}`;
+
+  const reserveBox = el('input', { type: 'checkbox', class: 'form-check-input', id: 'remReserve' });
+  reserveBox.checked = remReserve;
+  reserveBox.addEventListener('change', () => { remReserve = reserveBox.checked; remPicked = null; renderRemuneration(); });
+
+  wrap.append(
+    el('h3', { class: 'h6 fw-semibold mb-1' }, [el('i', { class: 'bi bi-cash-coin me-1' }), 'Remuneration forms']),
+    el('p', { class: 'small text-muted mb-2' }, `For staff whose duties are all over. Each person is emailed their own "Proforma for Invigilation Duties" with everything filled in (Rs. ${rate} per duty) except the PAN and the signatures. Duties are taken from the roster, so untick anyone who was absent.`),
+    el('div', { class: 'form-check mb-2' }, [reserveBox, el('label', { class: 'form-check-label small', for: 'remReserve' }, 'Count reserve duties')]),
+  );
+  if (!complete.length) {
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, waiting ? `Nobody has completed all their duties yet (${waiting} staff still have duties).` : 'No duties assigned yet.'));
+    return;
+  }
+
+  wrap.append(
+    el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-2' }, [
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-primary', id: 'remSend', title: blocked || 'Email each ticked person their own form',
+        ...(blocked || !picked.length ? { disabled: 'disabled' } : {}), onclick: () => sendRemuneration(picked),
+      }, [el('i', { class: 'bi bi-send me-1' }), `Email forms to ${picked.length} staff`]),
+      el('a', { href: pdfUrl(), class: 'btn btn-sm btn-outline-secondary' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), `All ${complete.length} forms (PDF)`]),
+      el('span', { class: 'small text-muted' }, blocked || `Emailed: ${complete.filter((l) => !toSend(l)).length} of ${complete.length} staff who completed their duties${waiting ? `; ${waiting} still have duties` : ''}`),
+    ]),
+    el('div', { id: 'remProgress' }),
+  );
+
+  const allBox = el('input', { type: 'checkbox', class: 'form-check-input', 'aria-label': 'Tick everyone' });
+  allBox.checked = sendable.length > 0 && picked.length === sendable.length;
+  allBox.indeterminate = picked.length > 0 && picked.length < sendable.length;
+  allBox.addEventListener('change', () => { remPicked = new Set(allBox.checked ? sendable.map((l) => l.staff_id) : []); renderRemuneration(); });
+  const rows = complete.map((l) => {
+    const box = el('input', { type: 'checkbox', class: 'form-check-input', 'aria-label': `Send to ${l.name}`, ...(hasEmail(l) ? {} : { disabled: 'disabled' }) });
+    box.checked = hasEmail(l) && remPicked.has(l.staff_id);
+    box.addEventListener('change', () => { remPicked[box.checked ? 'add' : 'delete'](l.staff_id); renderRemuneration(); });
+    const { done } = remDuties(l);
+    return el('tr', {}, [
+      el('td', {}, box),
+      el('td', {}, l.employee_code),
+      el('td', {}, l.name),
+      el('td', { class: 'small' }, l.designation || '—'),
+      el('td', { class: 'small' }, l.department_name || '—'),
+      el('td', {}, `${done}${remReserve && l.remuneration.reserve ? ` (${l.remuneration.reserve} reserve)` : ''}`),
+      el('td', { class: 'text-nowrap' }, `Rs. ${(done * rate).toLocaleString('en-IN')}`),
+      el('td', { class: 'text-nowrap' }, emailStatusChip(l, l.remuneration)),
+      el('td', { class: 'text-end' }, el('a', { href: pdfUrl({ staff_id: l.staff_id }), class: 'btn btn-sm btn-link', title: 'Form PDF' }, el('i', { class: 'bi bi-file-earmark-pdf' }))),
+    ]);
+  });
+  wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
+    el('thead', {}, el('tr', {}, [el('th', {}, allBox), ...['Code', 'Name', 'Designation', 'Department', 'Duties', 'Amount', 'Form email', ''].map((h) => el('th', {}, h))])),
+    el('tbody', {}, rows),
+  ])));
+  if (remSending) wrap.querySelectorAll('input, button').forEach((n) => { n.disabled = true; });
+}
+
+/** One request per person, so a big batch shows progress and never hits the request time limit. */
+async function sendRemuneration(targets) {
+  if (remSending) return;
+  const ok = await confirmDialog({
+    title: 'Email remuneration forms?',
+    message: `${targets.length} staff will each get their own form by email.`,
+    confirmLabel: 'Send',
+  });
+  if (!ok || remSending) return;
+  remSending = true;
+  const forCycle = cycleId;
+  $('cycleSelect').disabled = true;
+  renderRemuneration();
+  const bar = el('div', { class: 'progress-bar', role: 'progressbar', style: 'width:0%' });
+  const text = el('div', { class: 'small text-muted' }, '');
+  const failures = el('ul', { class: 'small text-danger mb-0 ps-3' }, []);
+  let stopped = false;
+  const stop = el('button', { type: 'button', class: 'btn btn-sm btn-outline-danger', onclick: () => { stopped = true; stop.disabled = true; } }, 'Stop');
+  const panel = el('div', { class: 'border rounded p-2 mb-2' }, [
+    el('div', { class: 'd-flex align-items-center justify-content-between gap-2 mb-1' }, [text, stop]),
+    el('div', { class: 'progress', style: 'height:8px' }, bar), failures,
+  ]);
+  $('remProgress')?.appendChild(panel);
+  let sent = 0;
+  let failed = 0;
+  const fail = (l, why) => { failed += 1; failures.appendChild(el('li', {}, `${l.name}: ${why}`)); };
+  for (let i = 0; i < targets.length && !stopped; i += 1) {
+    const l = targets[i];
+    text.textContent = `Sending ${i + 1} of ${targets.length}: ${l.name}…`;
+    try {
+      const { data } = await apiSend('POST', '/duties/remuneration/email', { cycle_id: forCycle, staff_id: l.staff_id, reserve: remReserve });
+      Object.assign(l.remuneration, data);
+      if (data.status === 'SENT') { sent += 1; remPicked.delete(l.staff_id); } else fail(l, data.error || 'failed');
+    } catch (err) {
+      fail(l, errorMessage(err, 'failed'));
+      if (err instanceof ApiError && ['MAIL_NOT_CONFIGURED', 'ROSTER_NOT_PUBLISHED'].includes(err.code)) break;
+    }
+    bar.style.width = `${Math.round(((i + 1) / targets.length) * 100)}%`;
+  }
+  text.textContent = `${stopped ? 'Stopped. ' : 'Done. '}${sent} sent${failed ? `, ${failed} failed` : ''}.`;
+  stop.remove();
+  remSending = false;
+  $('cycleSelect').disabled = false;
+  renderRemuneration();
+  $('remProgress')?.appendChild(panel);
 }
 
 async function renderUnavailability() {
@@ -1323,6 +1452,8 @@ async function load() {
   renderSlots();
   renderReappear();
   renderLoad();
+  remPicked = null;
+  renderRemuneration();
   renderTabBadges();
 }
 

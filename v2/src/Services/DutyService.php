@@ -939,7 +939,7 @@ class DutyService
             $l['duties'][] = [
                 'assignment_id' => $a['id'], 'exam_date' => $a['exam_date'], 'weekday' => weekday_of($a['exam_date']),
                 'time_slot_id' => $a['time_slot_id'], 'time_slot_label' => $sess['time_slot_label'],
-                'start_time' => $sess['start_time'], 'role' => $a['role'],
+                'start_time' => $sess['start_time'], 'end_time' => $sess['end_time'], 'role' => $a['role'],
                 'room' => $a['is_reappear'] ? self::REAPPEAR_PLACE . ($reCentre !== null ? ' (Centre: ' . $reCentre . ')' : '') : $a['room_name'],
                 'floor' => $a['is_reappear'] ? null : ($a['room_floor'] ?? null),
                 'centre' => $a['is_reappear'] ? $reCentre : ($a['role'] === 'INVIGILATOR' ? null : $a['centre']),

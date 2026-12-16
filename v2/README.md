@@ -116,6 +116,11 @@ optional department / designation / email / phone; add one by one or import the 
   be stopped. The *Letter email* column shows Not sent / Sent (time) / Failed (hover for the error) /
   Changed since sent (their duties changed after the email — send again) / No email. The send icon on a
   row emails just that person. Every attempt is logged in `duty_letter_emails`.
+- **Remuneration** tab (published roster + SMTP configured): staff whose duties are all over (every
+  session has ended) can be emailed their own "Proforma for Invigilation Duties" PDF in one go, filled in
+  from the roster at Rs. 350 per duty (`DutyRemunerationService::RATE`); only the PAN and the signatures
+  are left blank. Untick anyone who was absent; *Count reserve duties* decides whether reserve duties are
+  paid. Every attempt is logged in `duty_remuneration_emails`.
 
 The "own department" option is strict: if most departments have papers in most sessions, the eligible
 pool per slot gets small and the page reports unfilled duties.

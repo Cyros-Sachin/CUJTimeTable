@@ -252,6 +252,24 @@ class PdfService
         return $mpdf->Output('', 'S');
     }
 
+    /**
+     * Remuneration form ("Proforma for Invigilation Duties"), one per person, each starting on a new page.
+     * @param list<array> $forms DutyRemunerationService::form() results
+     */
+    public static function renderRemunerationPdf(array $overview, array $forms): string
+    {
+        $branding = self::brandingParams();
+        $mpdf = self::newMpdf('A4');
+        self::draftWatermark($mpdf, $overview['roster']);
+        foreach (array_values($forms) as $i => $form) {
+            if ($i > 0) {
+                $mpdf->AddPage();
+            }
+            $mpdf->WriteHTML(View::renderPartial('pdf/remuneration-form', $branding + ['form' => $form]));
+        }
+        return $mpdf->Output('', 'S');
+    }
+
     /** Programme x semester tick list (which semesters of each programme have papers), landscape. */
     public static function renderSemesterMatrixPdf(array $params): string
     {
