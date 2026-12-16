@@ -8,7 +8,7 @@ use App\Core\Db;
 use App\Core\HttpException;
 
 /**
- * Remuneration form ("Proforma for Invigilation Duties") for staff whose duties are all over: filled in
+ * Remuneration form ("Remuneration for Invigilation Duties") for staff whose duties are all over: filled in
  * from the roster except the PAN and the signature, and emailed to each person as a PDF.
  *
  * A duty counts as performed once its session has ended (server time); the system holds no attendance,

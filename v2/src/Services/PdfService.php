@@ -253,7 +253,7 @@ class PdfService
     }
 
     /**
-     * Remuneration form ("Proforma for Invigilation Duties"), one per person, each starting on a new page.
+     * Remuneration form ("Remuneration for Invigilation Duties"), one per person, each starting on a new page.
      * @param list<array> $forms DutyRemunerationService::form() results
      */
     public static function renderRemunerationPdf(array $overview, array $forms): string

@@ -52,7 +52,7 @@ $fields = [
     </tr>
   </table>
 
-  <div class="title">PROFORMA FOR INVIGILATION DUTIES</div>
+  <div class="title">REMUNERATION FOR INVIGILATION DUTIES</div>
 
   <?php foreach ($fields as $label => $value): ?>
   <table class="fields"><tr>
