@@ -9,7 +9,7 @@ use App\Core\HttpException;
 
 /**
  * Remuneration form ("Proforma for Invigilation Duties") for staff whose duties are all over: filled in
- * from the roster except the PAN and the signatures, and emailed to each person as a PDF.
+ * from the roster except the PAN and the signature, and emailed to each person as a PDF.
  *
  * A duty counts as performed once its session has ended (server time); the system holds no attendance,
  * so anyone who was absent must be left out by hand. Reserve duties are counted only when asked for.
@@ -117,7 +117,7 @@ class DutyRemunerationService
         $steps = [
             'Check the details and the list of duties.',
             'Write your PAN Card No. (it is left blank).',
-            'Sign the form, get it signed by the Superintendent and submit it to the Examination Cell.',
+            'Sign the form and submit it to the Examination Cell.',
         ];
 
         $text = implode("\n", array_merge([

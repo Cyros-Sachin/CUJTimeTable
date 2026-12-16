@@ -1107,7 +1107,7 @@ function renderRemuneration() {
 
   wrap.append(
     el('h3', { class: 'h6 fw-semibold mb-1' }, [el('i', { class: 'bi bi-cash-coin me-1' }), 'Remuneration forms']),
-    el('p', { class: 'small text-muted mb-2' }, `For staff whose duties are all over. Each person is emailed their own "Proforma for Invigilation Duties" with everything filled in (Rs. ${rate} per duty) except the PAN and the signatures. Duties are taken from the roster, so untick anyone who was absent.`),
+    el('p', { class: 'small text-muted mb-2' }, `For staff whose duties are all over. Each person is emailed their own "Proforma for Invigilation Duties" with everything filled in (Rs. ${rate} per duty) except the PAN and the signature. Duties are taken from the roster, so untick anyone who was absent.`),
     el('div', { class: 'form-check mb-2' }, [reserveBox, el('label', { class: 'form-check-label small', for: 'remReserve' }, 'Count reserve duties')]),
   );
   if (!complete.length) {

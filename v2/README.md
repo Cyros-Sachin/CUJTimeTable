@@ -118,7 +118,7 @@ optional department / designation / email / phone; add one by one or import the 
   row emails just that person. Every attempt is logged in `duty_letter_emails`.
 - **Remuneration** tab (published roster + SMTP configured): staff whose duties are all over (every
   session has ended) can be emailed their own "Proforma for Invigilation Duties" PDF in one go, filled in
-  from the roster at Rs. 350 per duty (`DutyRemunerationService::RATE`); only the PAN and the signatures
+  from the roster at Rs. 350 per duty (`DutyRemunerationService::RATE`); only the PAN and the signature
   are left blank. Untick anyone who was absent; *Count reserve duties* decides whether reserve duties are
   paid. Every attempt is logged in `duty_remuneration_emails`.
 

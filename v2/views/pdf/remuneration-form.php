@@ -35,8 +35,7 @@ $fields = [
   table.duties tr { page-break-inside: avoid; }
   .closing { page-break-inside: avoid; }
   .closing .sum { margin-top: 14px; }
-  table.sign { width: 100%; border-collapse: collapse; margin-top: 70px; }
-  table.sign td { padding: 0; }
+  .closing .sign { margin-top: 70px; }
 </style>
 </head>
 <body>
@@ -82,10 +81,7 @@ $fields = [
   <div class="closing">
     <div class="sum" style="margin-top:24px">Total No. of Duties Performed: <b><?= (int) $form['count'] ?></b></div>
     <div class="sum">Total amount claimed (Rs. <?= (int) $form['rate'] ?>/- per duty): <b>Rs. <?= number_format((int) $form['amount']) ?>/-</b></div>
-    <table class="sign"><tr>
-      <td style="text-align:left">Signature of the Invigilator</td>
-      <td style="text-align:right">Signature of the Superintendent</td>
-    </tr></table>
+    <div class="sign">Signature of the Invigilator</div>
   </div>
 </body>
 </html>
