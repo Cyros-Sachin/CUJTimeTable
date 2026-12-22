@@ -889,6 +889,198 @@ async function renderStaff() {
 }
 
 // ---- Rooms & seating capacity -------------------------------------------------------------
+
+/** [[7,2],[7,2],[8,2]] -> "2×7×2, 8×2" (equal neighbouring rows grouped). */
+function compactRows(rows) {
+  const parts = [];
+  for (let i = 0; i < rows.length;) {
+    let j = i;
+    while (j + 1 < rows.length && rows[j + 1][0] === rows[i][0] && rows[j + 1][1] === rows[i][1]) j++;
+    const n = j - i + 1;
+    parts.push(`${n > 1 ? `${n}×` : ''}${rows[i][0]}×${rows[i][1]}`);
+    i = j + 1;
+  }
+  return parts.join(', ');
+}
+
+/**
+ * Add / edit a room. Seating is either desk rows (each row: desks front to back x seats per desk,
+ * rows may differ, e.g. 2 rows of 7 x 2 and 2 rows of 8 x 3) with a live picture of the room, or
+ * just totals (desks, seats per desk, capacity).
+ */
+function openRoomModal(item, onSaved) {
+  const MAX_ROWS = 40;
+  let mode = item && !item.rows && item.id ? 'totals' : 'rows';
+  let rows = item && item.rows ? item.rows.map(([d, s]) => ({ d, s })) : [];
+
+  const input = (attrs) => el('input', { class: 'form-control form-control-sm', ...attrs });
+  const field = (label, control, hint) => el('div', {}, [el('label', { class: 'form-label small mb-1' }, label), control, hint ? el('div', { class: 'form-text' }, hint) : '']);
+  const f = {
+    centre: input({ type: 'text', maxlength: '60', value: item?.centre ?? '', placeholder: 'e.g. DDE, Aryabhatta' }),
+    floor: input({ type: 'text', maxlength: '80', value: item?.floor ?? '', placeholder: 'e.g. B Floor' }),
+    name: input({ type: 'text', maxlength: '60', value: item?.name ?? '', placeholder: 'e.g. B2, Room No. 02, T-332' }),
+    sort_order: input({ type: 'number', min: '0', value: item?.sort_order ?? '', placeholder: 'after the last room' }),
+    notes: input({ type: 'text', maxlength: '200', value: item?.notes ?? '' }),
+    desks: input({ type: 'number', min: '1', max: '1000', value: item?.desks ?? '' }),
+    seats_per_desk: input({ type: 'number', min: '1', max: '10', value: item?.seats_per_desk ?? '' }),
+    capacity: input({ type: 'number', min: '1', max: '1000', value: item?.capacity ?? '' }),
+  };
+  const errorBox = el('div');
+  const quick = { n: input({ type: 'number', min: '1', max: '40', value: '4', style: 'width:5rem' }), d: input({ type: 'number', min: '1', max: '100', value: '8', style: 'width:5rem' }), s: el('select', { class: 'form-select form-select-sm', style: 'width:5rem' }, [1, 2, 3, 4, 5, 6].map((v) => el('option', { value: String(v), ...(v === 2 ? { selected: 'selected' } : {}) }, String(v)))) };
+  const rowsTable = el('div');
+  const preview = el('div', { class: 'border rounded p-2 bg-body-tertiary', style: 'overflow-x:auto;' });
+  const totalsLine = el('div', { class: 'small fw-semibold mt-2' });
+  const rowsPane = el('div');
+  const totalsPane = el('div', { class: 'row g-2' }, [
+    el('div', { class: 'col-4' }, field('Desks', f.desks)),
+    el('div', { class: 'col-4' }, field('Seats per desk', f.seats_per_desk, 'Blank = mixed desks')),
+    el('div', { class: 'col-4' }, field('Seating capacity', f.capacity, 'Blank = desks × seats')),
+  ]);
+
+  const modeBtn = (value, label, icon) => {
+    const b = el('button', { type: 'button', class: 'btn btn-sm' }, [el('i', { class: `bi ${icon} me-1` }), label]);
+    b.addEventListener('click', () => { mode = value; renderMode(); });
+    b.dataset.mode = value;
+    return b;
+  };
+  const modeGroup = el('div', { class: 'btn-group mb-2' }, [modeBtn('rows', 'Desk rows', 'bi-grid-3x2-gap'), modeBtn('totals', 'Totals only', 'bi-123')]);
+
+  function addRows(n, d, s) {
+    for (let i = 0; i < n && rows.length < MAX_ROWS; i++) rows.push({ d, s });
+    renderRows();
+  }
+
+  function renderRows() {
+    rowsTable.innerHTML = '';
+    if (!rows.length) {
+      rowsTable.appendChild(el('p', { class: 'small text-muted mb-2' }, 'No rows yet. Add rows above: e.g. 2 rows of 7 desks × 2 seats, then 2 rows of 8 desks × 2 seats.'));
+    } else {
+      const body = rows.map((r, i) => {
+        const d = input({ type: 'number', min: '1', max: '100', value: String(r.d), style: 'width:6rem' });
+        d.addEventListener('input', () => { r.d = Math.max(0, parseInt(d.value, 10) || 0); renderPreview(); });
+        const sSel = el('select', { class: 'form-select form-select-sm', style: 'width:6rem' }, [1, 2, 3, 4, 5, 6].map((v) => el('option', { value: String(v), ...(v === r.s ? { selected: 'selected' } : {}) }, String(v))));
+        sSel.addEventListener('change', () => { r.s = Number(sSel.value); renderPreview(); });
+        return el('tr', {}, [
+          el('td', { class: 'small fw-semibold text-nowrap' }, `ROW ${i + 1}`),
+          el('td', {}, d),
+          el('td', {}, sSel),
+          el('td', { class: 'small text-muted text-nowrap' }, `= ${r.d * r.s} seats`),
+          el('td', { class: 'text-end text-nowrap' }, [
+            el('button', { type: 'button', class: 'btn btn-sm btn-link px-1', title: 'Move up', disabled: i === 0 ? 'disabled' : null, onclick: () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; renderRows(); } }, el('i', { class: 'bi bi-arrow-up' })),
+            el('button', { type: 'button', class: 'btn btn-sm btn-link px-1', title: 'Duplicate row', onclick: () => { if (rows.length < MAX_ROWS) rows.splice(i + 1, 0, { ...r }); renderRows(); } }, el('i', { class: 'bi bi-copy' })),
+            el('button', { type: 'button', class: 'btn btn-sm btn-link px-1 text-danger', title: 'Remove row', onclick: () => { rows.splice(i, 1); renderRows(); } }, el('i', { class: 'bi bi-x-lg' })),
+          ]),
+        ]);
+      });
+      rowsTable.appendChild(el('div', { style: 'max-height: 15rem; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-2' }, [
+        el('thead', {}, el('tr', {}, ['Row', 'Desks (front to back)', 'Seats per desk', '', ''].map((h) => el('th', { class: 'small' }, h)))),
+        el('tbody', {}, body),
+      ])));
+    }
+    renderPreview();
+  }
+
+  // Picture of the room as on the printed seating plans: one block per ROW, one column per seat,
+  // one box per desk (front of the room at the top).
+  function renderPreview() {
+    preview.innerHTML = '';
+    const valid = rows.filter((r) => r.d > 0);
+    if (!valid.length) {
+      preview.appendChild(el('div', { class: 'small text-muted' }, 'The room picture appears here.'));
+      totalsLine.textContent = '';
+      return;
+    }
+    const maxDesks = Math.max(...valid.map((r) => r.d));
+    const box = 'display:inline-block;width:14px;height:10px;border:1px solid #6b7280;background:#fff;margin:0 1px;';
+    preview.appendChild(el('div', { class: 'small text-center text-muted mb-1' }, '▲ Front (board / invigilator) ▲'));
+    preview.appendChild(el('div', { class: 'd-flex gap-3 align-items-start', style: 'min-width:max-content;' }, rows.map((r, i) => el('div', { class: 'text-center' }, [
+      el('div', { class: 'small fw-semibold' }, `ROW ${i + 1}`),
+      el('div', { class: 'small text-muted mb-1' }, `${r.d} × ${r.s}`),
+      ...Array.from({ length: Math.min(r.d, maxDesks) }, () => el('div', { style: 'margin-bottom:2px;line-height:0;' }, Array.from({ length: r.s }, () => el('span', { style: box })))),
+    ]))));
+    const desks = valid.reduce((n, r) => n + r.d, 0);
+    const seats = valid.reduce((n, r) => n + r.d * r.s, 0);
+    totalsLine.textContent = `${rows.length} row(s) · ${desks} desks · ${seats} seats · at most ${desks} students of one paper (one per desk)`;
+    totalsLine.classList.toggle('text-danger', seats > 1000 || desks > 1000);
+  }
+
+  rowsPane.append(
+    el('div', { class: 'd-flex flex-wrap align-items-end gap-2 mb-2' }, [
+      field('Rows', quick.n), el('div', { class: 'pb-1' }, '×'), field('Desks per row', quick.d), el('div', { class: 'pb-1' }, '×'), field('Seats per desk', quick.s),
+      el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: () => addRows(Math.max(1, parseInt(quick.n.value, 10) || 1), Math.max(1, parseInt(quick.d.value, 10) || 1), Number(quick.s.value)) }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add rows']),
+    ]),
+    rowsTable,
+    el('div', { class: 'small fw-semibold mb-1' }, 'Room picture'),
+    preview,
+    totalsLine,
+  );
+
+  function renderMode() {
+    modeGroup.querySelectorAll('button').forEach((b) => { b.className = `btn btn-sm ${b.dataset.mode === mode ? 'btn-primary' : 'btn-outline-primary'}`; });
+    rowsPane.classList.toggle('d-none', mode !== 'rows');
+    totalsPane.classList.toggle('d-none', mode !== 'totals');
+  }
+
+  const saveBtn = el('button', { type: 'submit', class: 'btn btn-primary' }, item ? 'Save room' : 'Add room');
+  const form = el('form', { class: 'modal-content', novalidate: 'novalidate' }, [
+    el('div', { class: 'modal-header' }, [el('h5', { class: 'modal-title' }, item ? `Edit room · ${item.label}` : 'Add room'), el('button', { type: 'button', class: 'btn-close', 'data-bs-dismiss': 'modal' })]),
+    el('div', { class: 'modal-body' }, [
+      errorBox,
+      el('div', { class: 'row g-2 mb-3' }, [
+        el('div', { class: 'col-md-4' }, field('Centre (building)', f.centre)),
+        el('div', { class: 'col-md-4' }, field('Room / Class', f.name)),
+        el('div', { class: 'col-md-4' }, field('Floor', f.floor)),
+        el('div', { class: 'col-md-3' }, field('Order', f.sort_order, 'Rooms are filled lowest first')),
+        el('div', { class: 'col-md-9' }, field('Notes', f.notes)),
+      ]),
+      el('div', { class: 'fw-semibold small mb-1' }, 'Seating'),
+      modeGroup,
+      rowsPane,
+      totalsPane,
+    ]),
+    el('div', { class: 'modal-footer' }, [el('button', { type: 'button', class: 'btn btn-secondary', 'data-bs-dismiss': 'modal' }, 'Cancel'), saveBtn]),
+  ]);
+  const modalEl = el('div', { class: 'modal fade', tabindex: '-1' }, el('div', { class: 'modal-dialog modal-lg modal-dialog-scrollable' }, form));
+  document.body.appendChild(modalEl);
+  const modal = new bootstrap.Modal(modalEl);
+  modalEl.addEventListener('hidden.bs.modal', () => modalEl.remove());
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errorBox.innerHTML = '';
+    const num = (v) => (v === '' ? '' : Number(v));
+    const body = { centre: f.centre.value.trim(), name: f.name.value.trim(), floor: f.floor.value.trim(), notes: f.notes.value.trim(), sort_order: num(f.sort_order.value) };
+    if (mode === 'rows') {
+      const valid = rows.filter((r) => r.d > 0);
+      if (!valid.length) { errorBox.appendChild(el('div', { class: 'alert alert-danger py-2 small' }, 'Add at least one row of desks, or choose "Totals only".')); return; }
+      body.layout = valid.map((r) => `${r.d}x${r.s}`).join(',');
+    } else {
+      body.layout = '';
+      body.desks = num(f.desks.value);
+      body.seats_per_desk = num(f.seats_per_desk.value);
+      body.capacity = num(f.capacity.value);
+      if (item && body.capacity !== '' && body.capacity === item.capacity && (body.desks !== item.desks || body.seats_per_desk !== (item.seats_per_desk ?? '')) && body.seats_per_desk !== '') delete body.capacity;
+      if (body.capacity === '') delete body.capacity;
+    }
+    saveBtn.disabled = true;
+    try {
+      if (item) await apiSend('PUT', `/admin/rooms/${item.id}`, body);
+      else await apiSend('POST', '/admin/rooms', body);
+      toast(`Room ${item ? 'saved' : 'added'}`);
+      modal.hide();
+      await onSaved();
+    } catch (err) {
+      const msgs = err instanceof ApiError && err.fields ? Object.values(err.fields) : [err instanceof ApiError ? err.message : 'Could not save the room'];
+      errorBox.appendChild(el('div', { class: 'alert alert-danger py-2 small' }, msgs.map((m) => el('div', {}, String(m)))));
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  renderRows();
+  renderMode();
+  modal.show();
+}
 async function renderRooms() {
   root.innerHTML = '<div class="skeleton" style="height:300px"></div>';
   let items = (await apiGet('/admin/rooms')).data;
@@ -934,13 +1126,14 @@ async function renderRooms() {
       if (r.centre !== centre) {
         centre = r.centre;
         const inCentre = list.filter((x) => x.centre === centre);
-        rows.push(el('tr', { class: 'table-light' }, el('td', { colspan: '9', class: 'fw-semibold small' },
+        rows.push(el('tr', { class: 'table-light' }, el('td', { colspan: '10', class: 'fw-semibold small' },
           `${centre} · ${inCentre.length} room(s) · ${inCentre.filter((x) => x.is_active).reduce((n, x) => n + x.capacity, 0)} seats`)));
       }
       rows.push(el('tr', { class: r.is_active ? '' : 'text-muted' }, [
         el('td', { class: 'small' }, String(r.sort_order)),
         el('td', {}, [el('div', { class: 'fw-semibold' }, r.name), el('div', { class: 'small text-muted' }, r.label)]),
         el('td', { class: 'small' }, r.floor || '—'),
+        el('td', { class: 'small text-nowrap' }, r.rows ? [el('div', {}, `${r.rows.length} rows`), el('div', { class: 'text-muted' }, compactRows(r.rows))] : el('span', { class: 'text-muted' }, 'totals only')),
         el('td', {}, String(r.desks)),
         el('td', {}, r.seats_per_desk ? String(r.seats_per_desk) : 'mixed'),
         el('td', { class: 'fw-semibold' }, String(r.capacity)),
@@ -953,40 +1146,11 @@ async function renderRooms() {
         ]),
       ]));
     });
-    wrap.appendChild(el('div', { class: 'table-scroll' }, table(['Order', 'Room / Class', 'Floor', 'Desks', 'Seats / desk', 'Capacity', 'Max per paper', 'Status', ''], rows)));
+    wrap.appendChild(el('div', { class: 'table-scroll' }, table(['Order', 'Room / Class', 'Floor', 'Desk rows', 'Desks', 'Seats / desk', 'Capacity', 'Max per paper', 'Status', ''], rows)));
   }
 
-  async function openCreateEdit(item) {
-    const values = await openFormModal({
-      title: item ? `Edit room · ${item.label}` : 'Add room',
-      fields: [
-        { name: 'centre', label: 'Centre (building)', type: 'text', hint: 'e.g. DDE, Aryabhatta, PMMMNMTT' },
-        { name: 'floor', label: 'Floor', type: 'text', hint: 'Optional, e.g. B Floor, Second Floor Department of Chemistry' },
-        { name: 'name', label: 'Room / Class', type: 'text', hint: 'e.g. Room No. 02, T-332, Computer Lab' },
-        { name: 'desks', label: 'Desks', type: 'number' },
-        { name: 'seats_per_desk', label: 'Seats per desk', type: 'number', hint: 'Leave blank for a room with mixed desks and give the capacity instead.' },
-        { name: 'capacity', label: 'Seating capacity', type: 'number', hint: 'Blank = desks × seats per desk.' },
-        { name: 'sort_order', label: 'Order', type: 'number', hint: 'Automatic allotment fills rooms in this order (lowest first). Blank = after the last room.' },
-        { name: 'notes', label: 'Notes', type: 'text' },
-      ],
-      initialValues: item ? { ...item, seats_per_desk: item.seats_per_desk ?? '' } : {},
-    });
-    if (!values) return;
-    ['desks', 'seats_per_desk', 'capacity', 'sort_order'].forEach((k) => { values[k] = values[k] === '' || values[k] == null ? '' : Number(values[k]); });
-    if (item) {
-      // Desks or seats changed but the old capacity left as it was: recompute it from desks × seats.
-      const deskChanged = values.desks !== item.desks || values.seats_per_desk !== (item.seats_per_desk ?? '');
-      if (values.capacity === '' || (deskChanged && values.capacity === item.capacity && values.seats_per_desk !== '')) delete values.capacity;
-    }
-    try {
-      if (item) await apiSend('PUT', `/admin/rooms/${item.id}`, values);
-      else await apiSend('POST', '/admin/rooms', values);
-      toast(`Room ${item ? 'updated' : 'added'}`);
-      closeFormModal();
-      await refresh();
-    } catch (err) {
-      if (err instanceof ApiError) { if (err.fields) formModalErrors(err); toast(err.message, 'error'); }
-    }
+  function openCreateEdit(item) {
+    openRoomModal(item, async () => { await refresh(); });
   }
 
   async function toggleActive(r) {

@@ -1374,6 +1374,7 @@ function renderRoomPicker() {
         el('span', { class: `form-check-label${r.is_active ? '' : ' text-muted'}` }, [
           el('span', { class: 'fw-semibold' }, r.name),
           r.floor ? ` · ${r.floor}` : '',
+          r.rows ? ` · ${r.rows.length} rows` : '',
           ` · ${r.capacity} seats`,
           el('span', { class: 'text-muted' }, ` (max ${r.paper_limit} per paper)`),
           r.is_active ? '' : el('span', { class: 'text-muted' }, ' · inactive'),

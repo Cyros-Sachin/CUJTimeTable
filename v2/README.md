@@ -141,15 +141,20 @@ Exam Cell only.
   "32 * 2 = 64" / Seating Capacity; blank Building / Floor carry down; a row with only "6 * 3 = 18" adds
   those desks to the room above; a room name repeated on another floor gets the department added).
   Rows are matched on Centre + Room, so re-uploading updates rooms. *Order* is the order rooms are filled.
+- **Desk rows** (optional, per room): the rows of desks front to back, each with its own desks and seats per
+  desk, e.g. B2 = 7x2, 7x2, 8x2, 8x2 (Excel column *Rows Layout*: `2x7x2, 2x8x2`; rows x desks x seats, or
+  desks x seats per row). The room editor builds them row by row with a picture of the room; desks, seats per
+  desk and capacity come from the rows. Rooms without rows are treated as one block of their totals.
 - **Invigilation Duties > Seating** tab, per exam cycle: tick the rooms to use (by centre or one by one) and
   save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
-  Rules: students of one paper get at most one seat per desk (a room takes at most *Desks* students of
-  any one paper, so papers sit side by side); rooms are filled in order and a programme carries on into
-  the next room before a new one starts; re-appear sessions are not touched. Students that do not fit are
+  Rules: rooms are filled desk by desk along their rows; each seat position (seat A, seat B, ...) keeps
+  its programme running down the column and into the next row, and a desk never gets two students of
+  the same paper (so 3- and 4-seat desks are filled only as far as different papers allow); rooms are
+  filled in order and a programme carries on into the next room before a new one starts; re-appear sessions are not touched. Students that do not fit are
   listed per session. The result is the normal seating (same as uploading the seating Excel), so the
   *Seating template* download shows it for checking / editing, and the rotation posts teachers room-wise.
 
-Tables: `exam_rooms`, `exam_cycle_rooms` (`db/migrations/022_exam_rooms.sql`).
+Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` (`db/migrations/022_exam_rooms.sql`).
 
 ## Common operations
 
