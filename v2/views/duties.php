@@ -144,6 +144,16 @@
                 <label class="form-check-label small" for="set_own">Don't assign staff to a slot where their own department has a paper</label>
               </div>
             </div>
+            <div class="col-12">
+              <hr class="my-1" />
+              <div class="d-flex justify-content-between align-items-baseline">
+                <div class="small fw-semibold">Departments in the rotation <span class="text-muted fw-normal">(optional)</span></div>
+                <button type="button" class="btn btn-link btn-sm p-0" id="rotDeptClear">Clear (all departments)</button>
+              </div>
+              <div class="small text-muted mb-1" id="rotDeptSummary"></div>
+              <div class="border rounded p-2" id="rotDeptList" style="max-height: 180px; overflow-y: auto;"></div>
+              <div class="invalid-text" data-error-for="rotation_departments"></div>
+            </div>
           </div>
           <div class="d-flex justify-content-end mt-3">
             <button type="submit" class="btn btn-outline-primary btn-sm" id="saveSettingsBtn">Save settings</button>

@@ -125,6 +125,9 @@ class DutyController
         $user = Auth::requireRole('EXAM_CELL');
         $cycleId = self::cycleId($request);
         $data = Validator::validate($request->all(), DutyService::SETTINGS_RULES);
+        if (array_key_exists('rotation_departments', $request->all())) {
+            $data['rotation_departments'] = DutyService::rotationDepartmentsValue($request->input('rotation_departments'));
+        }
         $roster = DutyService::updateSettings($cycleId, $data);
         self::audit($user, 'DUTY_SETTINGS', (string) $roster['id'], $data + ['cycle_id' => $cycleId], $request);
         Response::json($roster);

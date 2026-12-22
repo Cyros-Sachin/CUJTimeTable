@@ -446,6 +446,7 @@ function renderHeader() {
   const raised = [['Assistant Professor', r.max_duties_asst, r.raised_asst], ['Associate Professor', r.max_duties_assoc, r.raised_assoc], ['Professor', r.max_duties_prof, r.raised_prof]]
     .filter(([, base, up]) => base > 0 && up > 0).map(([d, base, up]) => `${d} ${base} → ${base + up}`);
   $('raisedCapsNote').textContent = raised.length ? `Raised by the last generation: ${raised.join(', ')}` : '';
+  renderRotationDepartments(r.rotation_departments || null);
   [...f.elements].forEach((input) => { input.disabled = isPublished(); });
   $('seatingTemplate').href = `/api/duties/seating/template${q}`;
   $('seatingUploadBtn').disabled = isPublished();
@@ -1297,6 +1298,41 @@ async function deleteUnavailability(u) {
 
 // ---- Settings ---------------------------------------------------------------------------
 
+// Optional "departments in the rotation": nothing ticked = every department.
+function renderRotationDepartments(chosen) {
+  const list = $('rotDeptList');
+  const picked = new Set((chosen || []).map(Number));
+  const options = overview.department_options || [];
+  list.innerHTML = '';
+  if (!options.length) list.appendChild(el('div', { class: 'small text-muted' }, 'No active staff yet.'));
+  options.forEach((d) => {
+    const id = `rotDept_${d.id}`;
+    const box = el('input', { type: 'checkbox', class: 'form-check-input', id, value: String(d.id), onchange: updateRotationSummary });
+    box.checked = picked.has(d.id);
+    list.appendChild(el('div', { class: 'form-check' }, [box, el('label', { class: 'form-check-label small', for: id }, `${d.name} (${d.staff})`)]));
+  });
+  // A chosen department with no active staff left still counts: show it so it can be unticked.
+  [...picked].filter((pid) => !options.some((d) => d.id === pid)).forEach((pid) => {
+    const id = `rotDept_${pid}`;
+    const box = el('input', { type: 'checkbox', class: 'form-check-input', id, value: String(pid), onchange: updateRotationSummary });
+    box.checked = true;
+    list.appendChild(el('div', { class: 'form-check' }, [box, el('label', { class: 'form-check-label small text-muted', for: id }, `Department #${pid} (no active staff)`)]));
+  });
+  updateRotationSummary();
+}
+
+function pickedRotationDepartments() {
+  return [...$('rotDeptList').querySelectorAll('input[type=checkbox]:checked')].map((b) => Number(b.value));
+}
+
+function updateRotationSummary() {
+  const picked = new Set(pickedRotationDepartments());
+  const staff = (overview.department_options || []).filter((d) => picked.has(d.id)).reduce((n, d) => n + d.staff, 0);
+  $('rotDeptSummary').textContent = picked.size
+    ? `The rotation picks only from ${picked.size} department${picked.size === 1 ? '' : 's'} (${staff} active staff). Manual add, replace and swap can still use anyone.`
+    : 'None ticked: staff of every department are in the rotation. Tick departments to limit the rotation to their teachers.';
+}
+
 async function saveSettings(e) {
   e.preventDefault();
   const f = e.target;
@@ -1318,6 +1354,7 @@ async function saveSettings(e) {
     exclude_own_department: f.exclude_own_department.checked,
     auto_raise_caps: f.auto_raise_caps.checked,
     reserve_asst_assoc_only: f.reserve_asst_assoc_only.checked,
+    rotation_departments: pickedRotationDepartments(),
   };
   try {
     await apiSend('PUT', '/duties/settings', body);
@@ -1478,6 +1515,10 @@ async function init() {
   $('generateBtn').addEventListener('click', generate);
   $('publishBtn').addEventListener('click', togglePublish);
   $('settingsForm').addEventListener('submit', saveSettings);
+  $('rotDeptClear').addEventListener('click', () => {
+    $('rotDeptList').querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = false; });
+    updateRotationSummary();
+  });
   $('slotSearch').addEventListener('input', renderSlots);
   initTabs();
   const seatingFile = $('seatingFile');

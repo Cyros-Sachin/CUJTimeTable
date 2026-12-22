@@ -185,10 +185,60 @@ class DutyService
         $r['max_reserve_per_person'] = (int) ($r['max_reserve_per_person'] ?? 1);   // migration 015 (0 = no limit)
         $rc = trim((string) ($r['reappear_centre'] ?? ''));                              // migration 018
         $r['reappear_centre'] = $rc !== '' ? $rc : null;
+        $r['rotation_departments'] = self::parseDepartmentList($r['rotation_departments'] ?? null); // migration 021
         foreach (self::RAISE_COLUMNS as $col) {
             $r[$col] = (int) ($r[$col] ?? 0);
         }
         return $r;
+    }
+
+    /**
+     * Rotation departments from the stored comma list: sorted unique ids (0 = staff with no
+     * department), or null when no departments are chosen (every department is in the rotation).
+     *
+     * @return list<int>|null
+     */
+    public static function parseDepartmentList(mixed $raw): ?array
+    {
+        if ($raw === null || trim((string) $raw) === '') {
+            return null;
+        }
+        $ids = array_values(array_unique(array_map('intval', array_filter(explode(',', (string) $raw), fn ($v) => trim($v) !== ''))));
+        sort($ids);
+        return $ids ?: null;
+    }
+
+    /**
+     * Validate the rotation_departments setting from the Duties page: null or [] = every department,
+     * otherwise a list of department ids (0 = staff with no department). Returns the column value.
+     */
+    public static function rotationDepartmentsValue(mixed $value): ?string
+    {
+        if ($value === null || $value === '' || $value === []) {
+            return null;
+        }
+        if (!is_array($value)) {
+            throw new HttpException(422, 'VALIDATION', 'Validation failed', ['rotation_departments' => 'Must be a list of departments']);
+        }
+        $ids = [];
+        foreach ($value as $v) {
+            if (!is_int($v) && !(is_string($v) && ctype_digit($v))) {
+                throw new HttpException(422, 'VALIDATION', 'Validation failed', ['rotation_departments' => 'Must be a list of departments']);
+            }
+            $ids[(int) $v] = true;
+        }
+        $ids = array_keys($ids);
+        sort($ids);
+        $real = array_values(array_filter($ids, fn ($id) => $id > 0));
+        if ($real) {
+            $in = implode(',', array_fill(0, count($real), '?'));
+            $stmt = Db::conn()->prepare("SELECT COUNT(*) FROM departments WHERE id IN ({$in})");
+            $stmt->execute($real);
+            if ((int) $stmt->fetchColumn() !== count($real)) {
+                throw new HttpException(422, 'VALIDATION', 'Validation failed', ['rotation_departments' => 'Unknown department']);
+            }
+        }
+        return implode(',', $ids);
     }
 
     private static function assertEditable(array $roster): void
@@ -913,6 +963,16 @@ class DutyService
              FROM staff s LEFT JOIN departments d ON d.id = s.department_id
              ORDER BY d.name IS NULL, d.name, s.name'
         )->fetchAll();
+        // Departments that have active staff, for the optional "departments in the rotation" setting.
+        $deptOptions = [];
+        foreach ($staffRows as $s) {
+            if (!(int) $s['is_active']) {
+                continue;
+            }
+            $did = $s['department_id'] !== null ? (int) $s['department_id'] : 0;
+            $deptOptions[$did] ??= ['id' => $did, 'name' => $did ? (string) $s['department_name'] : 'No department', 'staff' => 0];
+            $deptOptions[$did]['staff']++;
+        }
         $load = [];
         foreach ($staffRows as $s) {
             $load[(int) $s['id']] = [
@@ -974,6 +1034,7 @@ class DutyService
             'centre_deputies' => $centreList,
             'superintendent' => $supdt,
             'totals' => $totals,
+            'department_options' => array_values($deptOptions),
         ];
     }
 
@@ -1175,6 +1236,14 @@ class DutyService
             }
             if (!$staff) {
                 throw new HttpException(422, 'NO_STAFF', 'Add staff in Admin > Duty Staff before generating duties');
+            }
+            // Optional: only staff of the departments chosen in Rotation settings (0 = no department).
+            if ($roster['rotation_departments'] !== null) {
+                $chosen = array_flip($roster['rotation_departments']);
+                $staff = array_filter($staff, fn ($s) => isset($chosen[$s['dept'] ?? 0]));
+                if (!$staff) {
+                    throw new HttpException(422, 'NO_STAFF_IN_DEPARTMENTS', 'No active staff in the departments chosen in Rotation settings. Choose other departments or clear the choice.');
+                }
             }
             // Superintendent and Deputy Superintendents are on duty every day: never in the rotation.
             foreach (array_keys(self::excludedStaff($pdo, $roster)) as $sid) {

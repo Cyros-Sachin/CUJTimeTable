@@ -102,6 +102,9 @@ optional department / designation / email / phone; add one by one or import the 
   place at the front, so they get the next duty they can take. Duty counts therefore stay within one
   of each other unless constraints prevent it. The starting order puts staff with the fewest duties in
   earlier *published* rosters first, so the rotation continues across exam cycles.
+- **Departments in the rotation** (optional, Rotation settings): tick departments to have the rotation pick
+  only their teachers ("No department" covers staff without one). Nothing ticked = every department.
+  Manual add / replace / swap are not limited by it.
 - **Manual edits**: add, replace, swap or remove from a duty's menu. A soft conflict (unavailable,
   over the daily limit, own-department paper) asks for confirmation; being on duty twice in one slot
   is refused. Manual duties are kept when the rotation is regenerated.
