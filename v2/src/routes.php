@@ -11,6 +11,7 @@ use App\Controllers\DutyController;
 use App\Controllers\EntryController;
 use App\Controllers\MetaController;
 use App\Controllers\PageController;
+use App\Controllers\RoomController;
 use App\Controllers\ProgramSheetController;
 use App\Controllers\StaffController;
 use App\Controllers\UploadController;
@@ -130,6 +131,14 @@ $router->post('/api/admin/staff', [StaffController::class, 'create']);
 $router->put('/api/admin/staff/{id}', [StaffController::class, 'update']);
 $router->delete('/api/admin/staff/{id}', [StaffController::class, 'destroy']);
 
+// Rooms & seating capacity (EXAM_CELL)
+$router->get('/api/admin/rooms', [RoomController::class, 'index']);
+$router->get('/api/admin/rooms/template', [RoomController::class, 'template']);
+$router->post('/api/admin/rooms/import', [RoomController::class, 'import']);
+$router->post('/api/admin/rooms', [RoomController::class, 'create']);
+$router->put('/api/admin/rooms/{id}', [RoomController::class, 'update']);
+$router->delete('/api/admin/rooms/{id}', [RoomController::class, 'destroy']);
+
 // ---- Invigilation duties (EXAM_CELL; static paths before the {id} wildcards) ----
 $router->get('/api/duties', [DutyController::class, 'index']);
 $router->put('/api/duties/settings', [DutyController::class, 'updateSettings']);
@@ -139,6 +148,9 @@ $router->put('/api/duties/slots', [DutyController::class, 'setSlotOverride']);
 $router->get('/api/duties/seating/template', [DutyController::class, 'seatingTemplate']);
 $router->post('/api/duties/seating/import', [DutyController::class, 'importSeating']);
 $router->put('/api/duties/seating', [DutyController::class, 'setSeating']);
+$router->get('/api/duties/rooms', [RoomController::class, 'cycleRooms']);
+$router->put('/api/duties/rooms', [RoomController::class, 'setCycleRooms']);
+$router->post('/api/duties/seating/auto', [RoomController::class, 'allot']);
 $router->get('/api/duties/candidates', [DutyController::class, 'candidates']);
 $router->get('/api/duties/excel', [DutyController::class, 'excel']);
 $router->get('/api/duties/chart-pdf', [DutyController::class, 'chartPdf']);

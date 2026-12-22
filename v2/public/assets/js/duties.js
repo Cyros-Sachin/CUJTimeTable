@@ -838,6 +838,7 @@ function renderTabBadges() {
   set('badge-reappear', (overview.reappear || []).filter((s) => !s.invigilators.length).length, 're-appear sessions without an invigilator');
   const missing = (overview.superintendent ? 0 : 1) + (overview.centre_deputies || []).filter((c) => c.in_use && !c.deputy).length;
   set('badge-roles', missing, 'roles not assigned');
+  set('badge-seating', overview.slots.filter((s) => !s.has_seating).length, 'sessions without seating');
 }
 
 /** Keep the open tab across reloads. */
@@ -1296,6 +1297,191 @@ async function deleteUnavailability(u) {
   }
 }
 
+// ---- Seating: rooms of the cycle + automatic allotment ----------------------------------
+
+let cycleRooms = [];
+let roomPick = null;       // Set of ticked room ids (unsaved edits survive a reload of the same cycle)
+let roomPickCycle = null;
+let roomPickDirty = false;
+
+async function renderSeatingTab() {
+  try {
+    cycleRooms = (await apiGet(`/duties/rooms${buildQuery({ cycle_id: cycleId })}`)).data;
+  } catch (err) {
+    // Never let the Seating tab break the rest of the page.
+    $('cycleRoomsWrap').innerHTML = '';
+    $('cycleRoomsWrap').appendChild(el('p', { class: 'text-danger small mb-0' }, errorMessage(err, 'Could not load the rooms')));
+    return;
+  }
+  if (roomPickCycle !== cycleId || !roomPickDirty) {
+    roomPick = new Set(cycleRooms.filter((r) => r.selected).map((r) => r.id));
+    roomPickCycle = cycleId;
+    roomPickDirty = false;
+  }
+  renderRoomPicker();
+  renderAutoSeat();
+}
+
+function renderRoomPicker() {
+  const wrap = $('cycleRoomsWrap');
+  wrap.innerHTML = '';
+  wrap.appendChild(el('div', { class: 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-1' }, [
+    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Rooms for this exam cycle'),
+    el('a', { href: '/admin/rooms', class: 'small' }, [el('i', { class: 'bi bi-pencil-square me-1' }), 'Edit room list']),
+  ]));
+  if (!cycleRooms.length) {
+    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, ['No rooms yet. Add them, or upload the Seating Capacity Excel, in ', el('a', { href: '/admin/rooms' }, 'Admin > Rooms & Capacity'), '.']));
+    return;
+  }
+  const summary = el('div', { class: 'small mb-2' });
+  const saveBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => saveCycleRooms() }, [el('i', { class: 'bi bi-check2 me-1' }), 'Save rooms']);
+  const list = el('div', { class: 'border rounded', style: 'max-height: 460px; overflow-y: auto;' });
+  const refresh = () => {
+    const picked = cycleRooms.filter((r) => roomPick.has(r.id));
+    const seats = picked.reduce((n, r) => n + r.capacity, 0);
+    const biggest = Math.max(0, ...overview.slots.map((s) => s.total_students || 0));
+    summary.innerHTML = '';
+    summary.appendChild(el('span', {}, `${picked.length} of ${cycleRooms.length} rooms ticked · ${seats} seats. Largest session: ${biggest} students.`));
+    if (picked.length && seats < biggest) summary.appendChild(el('div', { class: 'text-danger' }, `Not enough seats for the largest session (${biggest - seats} short).`));
+    if (roomPickDirty) summary.appendChild(el('div', { class: 'text-warning-emphasis' }, 'Changes not saved yet.'));
+    saveBtn.disabled = !roomPickDirty;
+    list.querySelectorAll('input[data-centre]').forEach((box) => {
+      const ids = cycleRooms.filter((r) => r.centre === box.dataset.centre).map((r) => r.id);
+      const n = ids.filter((id) => roomPick.has(id)).length;
+      box.checked = n === ids.length;
+      box.indeterminate = n > 0 && n < ids.length;
+    });
+    list.querySelectorAll('input[data-room]').forEach((box) => { box.checked = roomPick.has(Number(box.dataset.room)); });
+  };
+  const toggle = (ids, on) => {
+    ids.forEach((id) => (on ? roomPick.add(id) : roomPick.delete(id)));
+    roomPickDirty = true;
+    refresh();
+  };
+  const centres = [...new Set(cycleRooms.map((r) => r.centre))];
+  centres.forEach((centre) => {
+    const rooms = cycleRooms.filter((r) => r.centre === centre);
+    const cbox = el('input', { type: 'checkbox', class: 'form-check-input', 'data-centre': centre });
+    cbox.addEventListener('change', () => toggle(rooms.map((r) => r.id), cbox.checked));
+    list.appendChild(el('div', { class: 'px-2 py-1 bg-body-tertiary border-bottom' }, el('label', { class: 'form-check mb-0 small fw-semibold' }, [
+      cbox, el('span', { class: 'form-check-label' }, `${centre} · ${rooms.length} room(s) · ${rooms.reduce((n, r) => n + r.capacity, 0)} seats`),
+    ])));
+    rooms.forEach((r) => {
+      const box = el('input', { type: 'checkbox', class: 'form-check-input', 'data-room': String(r.id) });
+      box.addEventListener('change', () => toggle([r.id], box.checked));
+      list.appendChild(el('label', { class: 'form-check mb-0 px-2 py-1 ms-3 small d-block' }, [
+        box,
+        el('span', { class: `form-check-label${r.is_active ? '' : ' text-muted'}` }, [
+          el('span', { class: 'fw-semibold' }, r.name),
+          r.floor ? ` · ${r.floor}` : '',
+          ` · ${r.capacity} seats`,
+          el('span', { class: 'text-muted' }, ` (max ${r.paper_limit} per paper)`),
+          r.is_active ? '' : el('span', { class: 'text-muted' }, ' · inactive'),
+        ]),
+      ]));
+    });
+  });
+  wrap.appendChild(summary);
+  wrap.appendChild(el('div', { class: 'd-flex flex-wrap gap-2 mb-2' }, [
+    el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', onclick: () => toggle(cycleRooms.filter((r) => r.is_active).map((r) => r.id), true) }, 'Tick all'),
+    el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', onclick: () => toggle(cycleRooms.map((r) => r.id), false) }, 'Clear'),
+    saveBtn,
+  ]));
+  wrap.appendChild(list);
+  refresh();
+}
+
+async function saveCycleRooms(quiet = false) {
+  await apiSend('PUT', '/duties/rooms', { cycle_id: cycleId, room_ids: [...roomPick] });
+  roomPickDirty = false;
+  if (!quiet) toast('Rooms saved for this exam cycle');
+  await renderSeatingTab();
+}
+
+function renderAutoSeat() {
+  const wrap = $('autoSeatWrap');
+  wrap.innerHTML = '';
+  const withSeating = overview.slots.filter((s) => s.has_seating).length;
+  const name = `autoSeatMode_${cycleId}`;
+  const radio = (value, label, checked) => el('div', { class: 'form-check' }, [
+    el('input', { type: 'radio', class: 'form-check-input', name, id: `${name}_${value}`, value, ...(checked ? { checked: 'checked' } : {}) }),
+    el('label', { class: 'form-check-label small', for: `${name}_${value}` }, label),
+  ]);
+  const result = el('div', { class: 'mt-3' });
+  const mode = () => (wrap.querySelector(`input[name="${name}"]:checked`) || {}).value || 'all';
+  const blocked = isPublished() ? 'The roster is published. Unpublish it to change the seating.' : (!roomPick || !roomPick.size ? 'Tick the rooms for this exam cycle first.' : '');
+  const previewBtn = el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: () => runAllot(true) }, [el('i', { class: 'bi bi-eye me-1' }), 'Preview']);
+  const allotBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => runAllot(false) }, [el('i', { class: 'bi bi-magic me-1' }), 'Allot & save seating']);
+  previewBtn.disabled = allotBtn.disabled = !!blocked;
+
+  wrap.append(
+    el('h3', { class: 'h6 fw-semibold mb-1' }, 'Automatic seating allotment'),
+    el('p', { class: 'small text-muted mb-2' }, [
+      'Seats every regular session of the date sheet in the ticked rooms, in the room-list order. ',
+      'Students of one paper get at most one seat per desk, so two papers sit side by side; a programme carries on into the next room before a new one starts. ',
+      'Re-appear sessions are not touched. The result is the normal seating: check or adjust it with the ',
+      el('b', {}, 'Seating template'), ' download on the Duty chart tab, then regenerate the rotation to post teachers room-wise.',
+    ]),
+    el('div', { class: 'small mb-2' }, `${withSeating} of ${overview.slots.length} session(s) have seating now.`),
+    radio('all', 'Replace the seating of every session', true),
+    radio('empty', 'Only sessions without seating (keep what is there)', false),
+    el('div', { class: 'd-flex flex-wrap gap-2 mt-2' }, [previewBtn, allotBtn]),
+    blocked ? el('div', { class: 'small text-muted mt-2' }, blocked) : '',
+    result,
+  );
+
+  async function runAllot(dryRun) {
+    result.innerHTML = '';
+    try {
+      if (roomPickDirty) await saveCycleRooms(true);
+      const m = mode();
+      if (!dryRun) {
+        const ok = await confirmDialog({
+          title: 'Allot seating',
+          message: m === 'all' ? 'This replaces the seating of every regular session with the automatic allotment. Continue?' : 'This seats the sessions that have no seating yet. Continue?',
+          confirmLabel: 'Allot & save',
+        });
+        if (!ok) return;
+      }
+      const res = (await apiSend('POST', '/duties/seating/auto', { cycle_id: cycleId, mode: m, dry_run: dryRun })).data;
+      showAllotResult(result, res, dryRun);
+      if (!dryRun) {
+        toast(`Seating allotted for ${res.allotted} session(s)${res.unseated ? `, ${res.unseated} student(s) not seated` : ''}. Regenerate the rotation to post teachers room-wise.`, res.unseated ? 'error' : undefined);
+        await load();
+        showAllotResult($('autoSeatWrap').lastElementChild, res, false);
+      }
+    } catch (err) {
+      toast(errorMessage(err, 'Could not allot the seating'), 'error');
+    }
+  }
+}
+
+function showAllotResult(box, res, dryRun) {
+  box.innerHTML = '';
+  if (!res.sessions.length) {
+    box.appendChild(el('div', { class: 'alert alert-info py-2 small mb-0' }, `Nothing to allot: all ${res.kept} session(s) already have seating.`));
+    return;
+  }
+  box.appendChild(el('div', { class: `alert ${res.unseated ? 'alert-warning' : 'alert-success'} py-2 small mb-2` }, [
+    `${dryRun ? 'Preview (not saved)' : 'Saved'}: ${res.allotted} session(s), ${res.rooms} room(s) used, ${res.seated} students seated`,
+    res.unseated ? `, ${res.unseated} not seated: tick more rooms (or rooms with more desks) and allot again.` : '.',
+    res.kept ? ` ${res.kept} session(s) with seating kept.` : '',
+  ]));
+  const rows = res.sessions.map((x) => el('tr', { class: x.unseated ? 'table-warning' : '' }, [
+    el('td', { class: 'text-nowrap' }, ddmmyyyy(x.exam_date)),
+    el('td', { class: 'text-nowrap' }, x.time_slot_label),
+    el('td', {}, String(x.registered)),
+    el('td', {}, String(x.seated)),
+    el('td', {}, String(x.rooms)),
+    el('td', { class: 'small' }, x.unseated ? [el('b', {}, String(x.unseated)), el('div', { class: 'text-muted' },
+      x.unseated_groups.map((g) => `${g.program} (Sem ${g.semester}) ${g.course_code}: ${g.students}`).join('; '))] : '—'),
+  ]));
+  box.appendChild(el('div', { class: 'table-scroll', style: 'max-height: 420px; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
+    el('thead', {}, el('tr', {}, ['Date', 'Session', 'Registered', 'Seated', 'Rooms', 'Not seated'].map((h) => el('th', {}, h)))),
+    el('tbody', {}, rows),
+  ])));
+}
+
 // ---- Settings ---------------------------------------------------------------------------
 
 // Optional "departments in the rotation": nothing ticked = every department.
@@ -1492,6 +1678,7 @@ async function load() {
   remPicked = null;
   renderRemuneration();
   renderTabBadges();
+  await renderSeatingTab();
 }
 
 async function init() {

@@ -17,6 +17,7 @@
 
 <ul class="nav nav-tabs duty-tabs mb-3" id="dutyTabs" role="tablist">
   <li class="nav-item" role="presentation"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-chart" type="button" role="tab" data-tab="chart"><i class="bi bi-grid-3x3-gap me-1"></i>Duty chart <span class="tab-badge" id="badge-chart"></span></button></li>
+  <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-seating" type="button" role="tab" data-tab="seating"><i class="bi bi-door-open me-1"></i>Seating <span class="tab-badge" id="badge-seating"></span></button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-reappear" type="button" role="tab" data-tab="reappear"><i class="bi bi-arrow-repeat me-1"></i>Re-appear <span class="tab-badge" id="badge-reappear"></span></button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-load" type="button" role="tab" data-tab="load"><i class="bi bi-people me-1"></i>Staff &amp; letters</button></li>
   <li class="nav-item" role="presentation"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-roles" type="button" role="tab" data-tab="roles"><i class="bi bi-person-badge me-1"></i>Superintendents <span class="tab-badge" id="badge-roles"></span></button></li>
@@ -41,6 +42,17 @@
       </div>
       <div id="seatingResult"></div>
       <div id="slotsWrap"><div class="skeleton" style="height:320px"></div></div>
+    </div>
+  </div>
+
+  <div class="tab-pane fade" id="tab-seating" role="tabpanel">
+    <div class="row g-3">
+      <div class="col-12 col-xl-5">
+        <div class="card-surface p-3 h-100" id="cycleRoomsWrap"><div class="skeleton" style="height:240px"></div></div>
+      </div>
+      <div class="col-12 col-xl-7">
+        <div class="card-surface p-3 h-100" id="autoSeatWrap"></div>
+      </div>
     </div>
   </div>
 

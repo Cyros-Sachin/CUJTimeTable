@@ -54,7 +54,14 @@ function importCard({ resource, label, onImported }) {
         : '';
       if (dryRun) {
         result.appendChild(el('p', { class: 'text-success small mb-0' }, `${d.valid} new ${label} ready to add${updatedNote}${skippedNote}.`));
-      } else {
+      }
+      if (d.warnings && d.warnings.length) {
+        result.appendChild(el('div', { class: 'alert alert-warning py-2 small mt-2 mb-0' }, [
+          el('div', { class: 'fw-semibold' }, `${d.warnings.length} row(s) skipped:`),
+          el('ul', { class: 'mb-0', style: 'max-height:10rem;overflow-y:auto;' }, d.warnings.map((w) => el('li', {}, `Row ${w.row}: ${w.message}`))),
+        ]));
+      }
+      if (!dryRun) {
         toast(`${d.inserted} ${label} added${updatedNote}${skippedNote}`);
         file = null;
         input.value = '';
@@ -881,7 +888,136 @@ async function renderStaff() {
   }
 }
 
+// ---- Rooms & seating capacity -------------------------------------------------------------
+async function renderRooms() {
+  root.innerHTML = '<div class="skeleton" style="height:300px"></div>';
+  let items = (await apiGet('/admin/rooms')).data;
+  let query = '';
+
+  const addBtn = el('button', { type: 'button', class: 'btn btn-primary' }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add room']);
+  addBtn.addEventListener('click', () => openCreateEdit());
+  const search = el('input', { type: 'search', class: 'form-control', placeholder: 'Search centre, floor, room…', style: 'max-width: 320px;' });
+  search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); renderTable(); });
+  const summary = el('div', { class: 'small text-muted' });
+
+  root.innerHTML = '';
+  root.appendChild(el('div', { class: 'd-flex flex-column gap-3' }, [
+    el('p', { class: 'text-muted small mb-0' }, [
+      'Examination rooms and their seating capacity. Choose the rooms for each exam cycle and allot the seating automatically on the ',
+      el('a', { href: '/duties' }, 'Invigilation Duties'), ' page. Students of one paper get at most one seat per desk, so ',
+      el('b', {}, 'Desks'), ' is also the most students of one paper a room takes. Rooms are filled in the ', el('b', {}, 'Order'), ' shown (lowest first).',
+    ]),
+    importCard({ resource: 'rooms', label: 'rooms', onImported: refresh }),
+    el('div', { class: 'd-flex flex-wrap justify-content-between align-items-center gap-2' }, [el('div', { class: 'd-flex flex-wrap align-items-center gap-3' }, [search, summary]), addBtn]),
+    el('div', { class: 'card-surface p-0', id: 'roomsWrap' }),
+  ]));
+  renderTable();
+
+  async function refresh() {
+    items = (await apiGet('/admin/rooms')).data;
+    renderTable();
+  }
+
+  function renderTable() {
+    const active = items.filter((r) => r.is_active);
+    summary.textContent = `${active.length} active room(s), ${active.reduce((n, r) => n + r.capacity, 0)} seats`;
+    const wrap = document.getElementById('roomsWrap');
+    wrap.innerHTML = '';
+    const list = items.filter((r) => !query || `${r.centre} ${r.floor || ''} ${r.name} ${r.notes || ''}`.toLowerCase().includes(query));
+    if (!list.length) {
+      wrap.appendChild(el('p', { class: 'text-muted mb-0 p-3' }, items.length ? 'No rooms match this search.' : 'No rooms yet. Add them one by one or upload the Excel (the old Seating Capacity sheet works too).'));
+      return;
+    }
+    const rows = [];
+    let centre = null;
+    list.forEach((r) => {
+      if (r.centre !== centre) {
+        centre = r.centre;
+        const inCentre = list.filter((x) => x.centre === centre);
+        rows.push(el('tr', { class: 'table-light' }, el('td', { colspan: '9', class: 'fw-semibold small' },
+          `${centre} · ${inCentre.length} room(s) · ${inCentre.filter((x) => x.is_active).reduce((n, x) => n + x.capacity, 0)} seats`)));
+      }
+      rows.push(el('tr', { class: r.is_active ? '' : 'text-muted' }, [
+        el('td', { class: 'small' }, String(r.sort_order)),
+        el('td', {}, [el('div', { class: 'fw-semibold' }, r.name), el('div', { class: 'small text-muted' }, r.label)]),
+        el('td', { class: 'small' }, r.floor || '—'),
+        el('td', {}, String(r.desks)),
+        el('td', {}, r.seats_per_desk ? String(r.seats_per_desk) : 'mixed'),
+        el('td', { class: 'fw-semibold' }, String(r.capacity)),
+        el('td', {}, String(r.paper_limit)),
+        el('td', {}, r.is_active ? el('span', { class: 'chip chip-open' }, 'Active') : el('span', { class: 'chip chip-neutral' }, 'Inactive')),
+        el('td', { class: 'text-end text-nowrap' }, [
+          el('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary me-1', onclick: () => toggleActive(r) }, r.is_active ? 'Deactivate' : 'Activate'),
+          el('button', { type: 'button', class: 'btn btn-sm btn-link', title: 'Edit', onclick: () => openCreateEdit(r) }, el('i', { class: 'bi bi-pencil' })),
+          el('button', { type: 'button', class: 'btn btn-sm btn-link text-danger', title: 'Delete', onclick: () => doDelete(r) }, el('i', { class: 'bi bi-trash' })),
+        ]),
+      ]));
+    });
+    wrap.appendChild(el('div', { class: 'table-scroll' }, table(['Order', 'Room / Class', 'Floor', 'Desks', 'Seats / desk', 'Capacity', 'Max per paper', 'Status', ''], rows)));
+  }
+
+  async function openCreateEdit(item) {
+    const values = await openFormModal({
+      title: item ? `Edit room · ${item.label}` : 'Add room',
+      fields: [
+        { name: 'centre', label: 'Centre (building)', type: 'text', hint: 'e.g. DDE, Aryabhatta, PMMMNMTT' },
+        { name: 'floor', label: 'Floor', type: 'text', hint: 'Optional, e.g. B Floor, Second Floor Department of Chemistry' },
+        { name: 'name', label: 'Room / Class', type: 'text', hint: 'e.g. Room No. 02, T-332, Computer Lab' },
+        { name: 'desks', label: 'Desks', type: 'number' },
+        { name: 'seats_per_desk', label: 'Seats per desk', type: 'number', hint: 'Leave blank for a room with mixed desks and give the capacity instead.' },
+        { name: 'capacity', label: 'Seating capacity', type: 'number', hint: 'Blank = desks × seats per desk.' },
+        { name: 'sort_order', label: 'Order', type: 'number', hint: 'Automatic allotment fills rooms in this order (lowest first). Blank = after the last room.' },
+        { name: 'notes', label: 'Notes', type: 'text' },
+      ],
+      initialValues: item ? { ...item, seats_per_desk: item.seats_per_desk ?? '' } : {},
+    });
+    if (!values) return;
+    ['desks', 'seats_per_desk', 'capacity', 'sort_order'].forEach((k) => { values[k] = values[k] === '' || values[k] == null ? '' : Number(values[k]); });
+    if (item) {
+      // Desks or seats changed but the old capacity left as it was: recompute it from desks × seats.
+      const deskChanged = values.desks !== item.desks || values.seats_per_desk !== (item.seats_per_desk ?? '');
+      if (values.capacity === '' || (deskChanged && values.capacity === item.capacity && values.seats_per_desk !== '')) delete values.capacity;
+    }
+    try {
+      if (item) await apiSend('PUT', `/admin/rooms/${item.id}`, values);
+      else await apiSend('POST', '/admin/rooms', values);
+      toast(`Room ${item ? 'updated' : 'added'}`);
+      closeFormModal();
+      await refresh();
+    } catch (err) {
+      if (err instanceof ApiError) { if (err.fields) formModalErrors(err); toast(err.message, 'error'); }
+    }
+  }
+
+  async function toggleActive(r) {
+    try {
+      await apiSend('PUT', `/admin/rooms/${r.id}`, { is_active: !r.is_active });
+      toast(r.is_active ? 'Room deactivated' : 'Room activated');
+      await refresh();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not update', 'error');
+    }
+  }
+
+  async function doDelete(r) {
+    const ok = await confirmDialog({
+      title: 'Delete room',
+      message: `"${r.label}" will be removed from the room list and from every exam cycle's room choice. Seating already allotted is not changed.`,
+      confirmLabel: 'Delete', danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiSend('DELETE', `/admin/rooms/${r.id}`);
+      toast('Room deleted');
+      await refresh();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not delete', 'error');
+    }
+  }
+}
+
 const renderers = {
+  rooms: renderRooms,
   staff: renderStaff,
   departments: renderDepartments,
   programs: renderPrograms,

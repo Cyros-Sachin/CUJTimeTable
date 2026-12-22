@@ -1,0 +1,676 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Core\Db;
+use App\Core\HttpException;
+use PDO;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
+
+/**
+ * Seating capacity inside the app: the master list of examination rooms (Admin > Rooms & Capacity),
+ * the rooms chosen for each exam cycle, and the automatic seating allotment that fills them.
+ *
+ * Allotment rule (as in the Exam Branch's seating plans): students of one paper never take more than
+ * one seat per desk, so papers sit side by side ("Row 1 / Row 2") and a room holds at most `desks`
+ * students of any one paper. Rooms are filled in the master-list order; a group that has started
+ * carries on into the next room before a new group is begun, so each programme stays together.
+ */
+class RoomService
+{
+    public const RULES = [
+        'centre' => ['string', 'max:60'],
+        'floor' => ['string', 'max:80'],
+        'name' => ['string', 'max:60'],
+        'desks' => ['int', 'min:1', 'max:1000'],
+        'seats_per_desk' => ['int', 'min:1', 'max:10'],
+        'capacity' => ['int', 'min:1', 'max:1000'],
+        'notes' => ['string', 'max:200'],
+        'is_active' => ['bool'],
+        'sort_order' => ['int', 'min:0', 'max:100000'],
+    ];
+    public const TEMPLATE_HEADERS = ['Centre', 'Floor', 'Room / Class', 'Desks', 'Seats per Desk', 'Seating Capacity', 'Notes'];
+    private const MAX_ROWS = 3000;
+    private const MAX_SIZE = 5 * 1024 * 1024;
+
+    // ---- Master list ---------------------------------------------------------------------
+
+    public static function all(bool $activeOnly = false): array
+    {
+        $rows = Db::conn()->query(
+            'SELECT * FROM exam_rooms' . ($activeOnly ? ' WHERE is_active = 1' : '') . ' ORDER BY sort_order, centre, floor, name'
+        )->fetchAll();
+        return array_map([self::class, 'cast'], $rows);
+    }
+
+    private static function cast(array $r): array
+    {
+        foreach (['id', 'desks', 'capacity', 'is_active', 'sort_order'] as $k) {
+            $r[$k] = (int) $r[$k];
+        }
+        $r['seats_per_desk'] = $r['seats_per_desk'] !== null ? (int) $r['seats_per_desk'] : null;
+        $r['label'] = self::label($r['centre'], $r['name']);
+        $r['paper_limit'] = self::paperLimit($r);
+        return $r;
+    }
+
+    /** The room as it appears in the seating: "DDE Room No. 02" (centre + room, unless the room already starts with the centre). */
+    public static function label(string $centre, string $name): string
+    {
+        $centre = trim($centre);
+        $name = trim($name);
+        $label = $centre === '' || stripos($name, $centre) === 0 ? $name : $centre . ' ' . $name;
+        return mb_substr($label, 0, DutyService::ROOM_NAME_MAX);
+    }
+
+    /** Most students of one paper the room may take: one per desk (a room of single desks has no extra limit). */
+    public static function paperLimit(array $room): int
+    {
+        return max(1, min((int) $room['desks'], (int) $room['capacity']));
+    }
+
+    public static function find(int $id): array
+    {
+        $stmt = Db::conn()->prepare('SELECT * FROM exam_rooms WHERE id = :id');
+        $stmt->execute(['id' => $id]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            throw new HttpException(404, 'NOT_FOUND', 'Room not found');
+        }
+        return self::cast($row);
+    }
+
+    /**
+     * Fill in what the form left out: capacity = desks x seats per desk, or seats per desk from
+     * capacity / desks when that divides evenly. Throws when nothing gives a capacity.
+     */
+    public static function normalize(array $data, ?array $existing = null): array
+    {
+        $merged = $data + ($existing ?? []);
+        foreach (['centre', 'name'] as $f) {
+            if (array_key_exists($f, $data)) {
+                $data[$f] = trim((string) preg_replace('/\s+/u', ' ', (string) $data[$f]));
+            }
+        }
+        if (array_key_exists('floor', $data)) {
+            $floor = trim((string) preg_replace('/\s+/u', ' ', (string) $data['floor']));
+            $data['floor'] = $floor !== '' ? $floor : null;
+        }
+        if (array_key_exists('notes', $data)) {
+            $notes = trim((string) $data['notes']);
+            $data['notes'] = $notes !== '' ? $notes : null;
+        }
+        $desks = $merged['desks'] ?? null;
+        $per = $merged['seats_per_desk'] ?? null;
+        $deskChange = array_key_exists('desks', $data) || array_key_exists('seats_per_desk', $data);
+        if (!isset($data['capacity'])) {
+            // Capacity left blank: desks x seats per desk (only recomputed when desks or seats change).
+            if ($desks !== null && $per !== null && ($deskChange || $existing === null)) {
+                $data['capacity'] = (int) $desks * (int) $per;
+            }
+        } elseif (!array_key_exists('seats_per_desk', $data) && $desks) {
+            // Capacity given without seats per desk: derive it when it divides evenly (else mixed desks).
+            $data['seats_per_desk'] = $data['capacity'] % $desks === 0 ? intdiv($data['capacity'], (int) $desks) : null;
+        }
+        $finalCap = $data['capacity'] ?? ($existing['capacity'] ?? null);
+        if ($finalCap === null) {
+            throw new HttpException(422, 'VALIDATION', 'Validation failed', ['capacity' => 'Give the seating capacity, or desks and seats per desk']);
+        }
+        if ($finalCap > 1000) {
+            throw new HttpException(422, 'VALIDATION', 'Validation failed', ['capacity' => 'Seating capacity must be at most 1000']);
+        }
+        return $data;
+    }
+
+    public static function create(array $data): int
+    {
+        foreach (['centre' => 'Centre', 'name' => 'Room / Class', 'desks' => 'Desks'] as $f => $label) {
+            if (!isset($data[$f]) || $data[$f] === '') {
+                throw new HttpException(422, 'VALIDATION', 'Validation failed', [$f => "{$label} is required"]);
+            }
+        }
+        $data = self::normalize($data);
+        self::assertUnique($data['centre'], $data['name'], null);
+        $data += ['floor' => null, 'seats_per_desk' => null, 'notes' => null, 'is_active' => 1, 'sort_order' => self::nextSortOrder()];
+        $cols = ['centre', 'floor', 'name', 'desks', 'seats_per_desk', 'capacity', 'notes', 'is_active', 'sort_order'];
+        $row = array_intersect_key($data, array_flip($cols));
+        Db::conn()->prepare('INSERT INTO exam_rooms (' . implode(', ', array_keys($row)) . ') VALUES (:' . implode(', :', array_keys($row)) . ')')->execute($row);
+        return (int) Db::conn()->lastInsertId();
+    }
+
+    public static function update(int $id, array $data): void
+    {
+        $existing = self::find($id);
+        if (!$data) {
+            throw new HttpException(400, 'BAD_REQUEST', 'No fields to update');
+        }
+        $data = self::normalize($data, $existing);
+        foreach (['centre' => 'Centre', 'name' => 'Room / Class'] as $f => $label) {
+            if (array_key_exists($f, $data) && $data[$f] === '') {
+                throw new HttpException(422, 'VALIDATION', 'Validation failed', [$f => "{$label} is required"]);
+            }
+        }
+        if (isset($data['centre']) || isset($data['name'])) {
+            self::assertUnique($data['centre'] ?? $existing['centre'], $data['name'] ?? $existing['name'], $id);
+        }
+        $sets = implode(', ', array_map(fn ($f) => "{$f} = :{$f}", array_keys($data)));
+        Db::conn()->prepare("UPDATE exam_rooms SET {$sets} WHERE id = :id")->execute($data + ['id' => $id]);
+    }
+
+    public static function delete(int $id): void
+    {
+        self::find($id);
+        Db::conn()->prepare('DELETE FROM exam_rooms WHERE id = :id')->execute(['id' => $id]);
+    }
+
+    private static function assertUnique(string $centre, string $name, ?int $exceptId): void
+    {
+        $stmt = Db::conn()->prepare('SELECT id FROM exam_rooms WHERE centre = :c AND name = :n AND id <> :id');
+        $stmt->execute(['c' => $centre, 'n' => $name, 'id' => $exceptId ?? 0]);
+        if ($stmt->fetch()) {
+            throw new HttpException(422, 'VALIDATION', 'Validation failed', ['name' => 'This room is already listed for this centre']);
+        }
+    }
+
+    private static function nextSortOrder(): int
+    {
+        return (int) Db::conn()->query('SELECT COALESCE(MAX(sort_order), 0) + 10 FROM exam_rooms')->fetchColumn();
+    }
+
+    // ---- Excel ---------------------------------------------------------------------------
+
+    public static function template(): Spreadsheet
+    {
+        $wb = new Spreadsheet();
+        $sheet = $wb->getActiveSheet();
+        $sheet->setTitle('Rooms');
+        $widths = [26, 30, 22, 9, 14, 16, 30];
+        foreach (self::TEMPLATE_HEADERS as $i => $h) {
+            $sheet->setCellValue([$i + 1, 1], $h);
+            $sheet->getColumnDimensionByColumn($i + 1)->setWidth($widths[$i]);
+        }
+        $sheet->getStyle('A1:G1')->getFont()->setBold(true);
+        $sheet->getStyle('A1:G1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFDCE5F5');
+        $rows = self::all();
+        if (!$rows) {
+            $rows = [
+                ['centre' => 'DDE', 'floor' => 'B Floor', 'name' => 'Room No. 02', 'desks' => 32, 'seats_per_desk' => 2, 'capacity' => 64, 'notes' => 'Example row: replace it'],
+                ['centre' => 'Aryabhatta', 'floor' => 'Ground Floor', 'name' => 'Computer Lab', 'desks' => 60, 'seats_per_desk' => 1, 'capacity' => 60, 'notes' => null],
+            ];
+        }
+        foreach ($rows as $i => $r) {
+            $sheet->fromArray([$r['centre'], $r['floor'], $r['name'], $r['desks'], $r['seats_per_desk'], $r['capacity'], $r['notes']], null, 'A' . ($i + 2));
+        }
+        $sheet->freezePane('A2');
+        $notes = $wb->createSheet();
+        $notes->setTitle('Notes');
+        foreach ([
+            'One row per room / class. Centre, Room / Class and Desks are required.',
+            'Seating Capacity = Desks x Seats per Desk when left blank. For a room with mixed desks (e.g. 12 desks of 2 and 6 desks of 3) give the total desks (18) and the total capacity (42) and leave Seats per Desk blank.',
+            'Students of one paper never get more than one seat per desk, so Desks is also the most students of one paper the room takes.',
+            'Rows are matched on Centre + Room / Class: an existing room is updated, a new one is added. Rooms not in the file are left as they are.',
+            'The old "Seating Capacity" sheet can be uploaded as it is (Building, Floor, Room / Qtr, Desk Capacity "32 * 2 = 64", Seating Capacity).',
+        ] as $i => $line) {
+            $notes->setCellValue('A' . ($i + 1), $line);
+        }
+        $notes->getColumnDimension('A')->setWidth(140);
+        $wb->setActiveSheetIndex(0);
+        return $wb;
+    }
+
+    /**
+     * Import rooms from the template, or from the old "Seating Capacity" sheet: the header row is found
+     * by name, Building / Floor carry down when blank, "Desk Capacity" like "32 * 2 = 64" gives desks and
+     * seats per desk, and a row with no room name but a desk capacity adds those desks to the room above
+     * (mixed desks). Rows that cannot be used are skipped with a note; bad numbers block the upload.
+     *
+     * @return array{valid:int, inserted:int, updated:int, skipped:int, warnings:list<array{row:int,message:string}>}
+     */
+    public static function import(array $file, bool $dryRun): array
+    {
+        if (empty($file) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            throw new HttpException(422, 'UPLOAD_INVALID', 'No file uploaded', ['rows' => []]);
+        }
+        if ($file['size'] > self::MAX_SIZE) {
+            throw new HttpException(422, 'UPLOAD_INVALID', 'File exceeds the 5 MB limit', ['rows' => []]);
+        }
+        $ext = strtolower((string) pathinfo($file['name'], PATHINFO_EXTENSION));
+        if ($ext !== 'xlsx' || file_get_contents($file['tmp_name'], false, null, 0, 2) !== 'PK') {
+            throw new HttpException(422, 'UPLOAD_INVALID', 'Upload the rooms as an .xlsx file', ['rows' => []]);
+        }
+        try {
+            $reader = IOFactory::createReader('Xlsx');
+            $reader->setReadDataOnly(true);
+            $sheet = $reader->load($file['tmp_name'])->getSheet(0);
+        } catch (\Throwable) {
+            throw new HttpException(422, 'UPLOAD_INVALID', 'Could not read the uploaded file', ['rows' => []]);
+        }
+        $highest = min($sheet->getHighestDataRow(), self::MAX_ROWS + 10);
+        $lastCol = min(\PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($sheet->getHighestDataColumn()), 30);
+        $cell = static fn (int $c, int $r): string => trim((string) preg_replace('/\s+/u', ' ', (string) $sheet->getCell([$c, $r])->getValue()));
+
+        // Find the header row (first 15 rows) and map columns by name.
+        $map = null;
+        $headerRow = 0;
+        for ($r = 1; $r <= min(15, $highest) && $map === null; $r++) {
+            $cols = [];
+            for ($c = 1; $c <= $lastCol; $c++) {
+                $h = mb_strtolower($cell($c, $r));
+                if ($h === '') {
+                    continue;
+                }
+                $key = match (true) {
+                    (bool) preg_match('/seats?\s*per\s*desk/', $h) => 'per',
+                    (bool) preg_match('/desk\s*capacity/', $h) => 'deskcap',
+                    (bool) preg_match('/^(no\.?\s*of\s*)?desks?$/', $h) => 'desks',
+                    (bool) preg_match('/capacity/', $h) => 'capacity',
+                    (bool) preg_match('/centre|center|building/', $h) => 'centre',
+                    (bool) preg_match('/floor/', $h) => 'floor',
+                    (bool) preg_match('/room|class|qtr/', $h) => 'name',
+                    (bool) preg_match('/note|remark/', $h) => 'notes',
+                    default => null,
+                };
+                if ($key !== null && !isset($cols[$key])) {
+                    $cols[$key] = $c;
+                }
+            }
+            if (isset($cols['name']) && (isset($cols['capacity']) || isset($cols['deskcap']) || isset($cols['desks']))) {
+                $map = $cols;
+                $headerRow = $r;
+            }
+        }
+        if ($map === null) {
+            throw new HttpException(422, 'UPLOAD_INVALID', 'Header row not found', ['rows' => [['row' => 1, 'field' => 'header',
+                'message' => 'Expected columns: ' . implode(', ', self::TEMPLATE_HEADERS) . ' (or the old Building / Floor / Room / Desk Capacity / Seating Capacity sheet)']]]);
+        }
+        $oldFormat = isset($map['deskcap']);
+
+        $errors = [];
+        $warnings = [];
+        $rooms = [];      // "centre|name" (lower) => room
+        $order = [];
+        $centre = '';
+        $floor = '';
+        $last = null;     // key of the room above (for continuation rows)
+        for ($r = $headerRow + 1; $r <= $highest; $r++) {
+            $get = static fn (string $k): string => isset($map[$k]) ? $cell($map[$k], $r) : '';
+            $rowCentre = $get('centre');
+            $rowFloor = $get('floor');
+            $name = $get('name');
+            $deskCap = $get('deskcap');
+            $desksRaw = $get('desks');
+            $perRaw = $get('per');
+            $capRaw = $get('capacity');
+            if ($rowCentre === '' && $rowFloor === '' && $name === '' && $deskCap === '' && $desksRaw === '' && $capRaw === '') {
+                continue;
+            }
+            if ($oldFormat) {      // blank Building / Floor = same as the row above
+                if ($rowCentre !== '') {
+                    $centre = $rowCentre;
+                    $floor = $rowFloor;
+                } elseif ($rowFloor !== '') {
+                    $floor = $rowFloor;
+                }
+            } else {
+                $centre = $rowCentre;
+                $floor = $rowFloor;
+            }
+
+            $desks = null;
+            $per = null;
+            $cap = null;
+            if ($deskCap !== '' && preg_match_all('/(\d+)\s*[*x×]\s*(\d+)/u', $deskCap, $m, PREG_SET_ORDER)) {
+                $desks = 0;
+                $cap = 0;
+                $pers = [];
+                foreach ($m as $p) {
+                    $desks += (int) $p[1];
+                    $cap += (int) $p[1] * (int) $p[2];
+                    $pers[(int) $p[2]] = true;
+                }
+                $per = count($pers) === 1 ? array_key_first($pers) : null;
+            }
+            if ($desksRaw !== '') {
+                if (!ctype_digit($desksRaw)) {
+                    $errors[] = ['row' => $r, 'field' => 'desks', 'message' => 'Desks must be a whole number'];
+                    continue;
+                }
+                $desks = (int) $desksRaw;
+            }
+            if ($perRaw !== '') {
+                if (!ctype_digit($perRaw) || (int) $perRaw < 1 || (int) $perRaw > 10) {
+                    $errors[] = ['row' => $r, 'field' => 'seats_per_desk', 'message' => 'Seats per Desk must be a whole number from 1 to 10'];
+                    continue;
+                }
+                $per = (int) $perRaw;
+            }
+            if ($cap === null && $capRaw !== '') {
+                if (!ctype_digit($capRaw)) {
+                    $errors[] = ['row' => $r, 'field' => 'capacity', 'message' => 'Seating Capacity must be a whole number'];
+                    continue;
+                }
+                $cap = (int) $capRaw;
+            }
+            if ($cap === null && $desks !== null && $per !== null) {
+                $cap = $desks * $per;
+            }
+
+            if ($name === '') {
+                // Old sheet: extra desks of the room above ("6 * 3 = 18" under "12 * 2 = 24").
+                if ($oldFormat && $last !== null && $desks !== null && $cap !== null) {
+                    $rooms[$last]['desks'] += $desks;
+                    $rooms[$last]['capacity'] += $cap;
+                    if ($rooms[$last]['seats_per_desk'] !== $per) {
+                        $rooms[$last]['seats_per_desk'] = null;
+                    }
+                    continue;
+                }
+                $warnings[] = ['row' => $r, 'message' => 'No room name: row skipped'];
+                continue;
+            }
+            if ($centre === '') {
+                $errors[] = ['row' => $r, 'field' => 'centre', 'message' => 'Centre is required'];
+                continue;
+            }
+            if (mb_strlen($centre) > 60 || mb_strlen($name) > 60 || mb_strlen($floor) > 80) {
+                $errors[] = ['row' => $r, 'field' => 'name', 'message' => 'Centre and Room / Class may have 60 characters, Floor 80'];
+                continue;
+            }
+            if ($cap === null || $cap < 1) {
+                $warnings[] = ['row' => $r, 'message' => "\"{$name}\" ({$centre}) has no seating capacity: row skipped"];
+                $last = null;
+                continue;
+            }
+            $desks ??= $per ? intdiv($cap, $per) : $cap;
+            if ($desks < 1 || $cap > 1000 || $desks > 1000) {
+                $errors[] = ['row' => $r, 'field' => 'capacity', 'message' => 'Desks and Seating Capacity must be from 1 to 1000'];
+                continue;
+            }
+            $key = mb_strtolower($centre . '|' . $name);
+            if (isset($rooms[$key]) && $rooms[$key]['floor'] !== ($floor !== '' ? $floor : null) && $floor !== '') {
+                // Same room name in the same building but on another floor / department (old sheets have
+                // "Room No. 01" under several departments): a different room, named after its floor.
+                $tag = preg_match('/department\s+of\s+(.+)$/iu', $floor, $dm) ? trim($dm[1]) : $floor;
+                $renamed = mb_substr($name . ' (' . $tag . ')', 0, 60);
+                $warnings[] = ['row' => $r, 'message' => "\"{$name}\" ({$centre}) is also on row {$rooms[$key]['row']}: added as \"{$renamed}\" (rename it in the list if you like)"];
+                $name = $renamed;
+                $key = mb_strtolower($centre . '|' . $name);
+            }
+            if (isset($rooms[$key])) {
+                $warnings[] = ['row' => $r, 'message' => "\"{$name}\" ({$centre}) is listed again (row {$rooms[$key]['row']} kept): row skipped"];
+                $last = null;
+                continue;
+            }
+            $rooms[$key] = ['row' => $r, 'centre' => $centre, 'floor' => $floor !== '' ? $floor : null, 'name' => $name,
+                'desks' => $desks, 'seats_per_desk' => $per, 'capacity' => $cap, 'notes' => ($n = $get('notes')) !== '' ? mb_substr($n, 0, 200) : null];
+            $order[] = $key;
+            $last = $key;
+        }
+        if ($errors) {
+            throw new HttpException(422, 'UPLOAD_INVALID', count($errors) . ' row(s) failed validation', ['rows' => $errors]);
+        }
+        foreach ($rooms as $k => $room) {
+            if ($room['capacity'] > 1000) {
+                $errors[] = ['row' => $room['row'], 'field' => 'capacity', 'message' => 'Seating Capacity must be at most 1000'];
+            }
+        }
+        if ($errors) {
+            throw new HttpException(422, 'UPLOAD_INVALID', count($errors) . ' row(s) failed validation', ['rows' => $errors]);
+        }
+        if (!$rooms) {
+            throw new HttpException(422, 'UPLOAD_INVALID', 'No rooms found in the file', ['rows' => array_map(fn ($w) => $w + ['field' => 'row'], $warnings)]);
+        }
+
+        $pdo = Db::conn();
+        $existing = [];
+        foreach ($pdo->query('SELECT id, centre, name, floor, desks, seats_per_desk, capacity, notes FROM exam_rooms')->fetchAll() as $e) {
+            $existing[mb_strtolower($e['centre'] . '|' . $e['name'])] = $e;
+        }
+        $inserted = 0;
+        $updated = 0;
+        $same = 0;
+        $run = function (PDO $pdo) use ($rooms, $order, $existing, $dryRun, &$inserted, &$updated, &$same): void {
+            $sort = (int) $pdo->query('SELECT COALESCE(MAX(sort_order), 0) FROM exam_rooms')->fetchColumn();
+            $ins = $pdo->prepare('INSERT INTO exam_rooms (centre, floor, name, desks, seats_per_desk, capacity, notes, sort_order)
+                VALUES (:centre, :floor, :name, :desks, :per, :capacity, :notes, :sort)');
+            $upd = $pdo->prepare('UPDATE exam_rooms SET floor = :floor, desks = :desks, seats_per_desk = :per, capacity = :capacity, notes = COALESCE(:notes, notes) WHERE id = :id');
+            foreach ($order as $k) {
+                $room = $rooms[$k];
+                $vals = ['floor' => $room['floor'], 'desks' => $room['desks'], 'per' => $room['seats_per_desk'], 'capacity' => $room['capacity'], 'notes' => $room['notes']];
+                if (isset($existing[$k])) {
+                    $e = $existing[$k];
+                    $changed = $e['floor'] !== $room['floor'] || (int) $e['desks'] !== $room['desks'] || (int) $e['capacity'] !== $room['capacity']
+                        || ($e['seats_per_desk'] !== null ? (int) $e['seats_per_desk'] : null) !== $room['seats_per_desk']
+                        || ($room['notes'] !== null && $room['notes'] !== $e['notes']);
+                    if (!$changed) {
+                        $same++;
+                        continue;
+                    }
+                    $updated++;
+                    if (!$dryRun) {
+                        $upd->execute($vals + ['id' => $e['id']]);
+                    }
+                } else {
+                    $inserted++;
+                    $sort += 10;
+                    if (!$dryRun) {
+                        $ins->execute($vals + ['centre' => $room['centre'], 'name' => $room['name'], 'sort' => $sort]);
+                    }
+                }
+            }
+        };
+        $dryRun ? $run($pdo) : Db::transaction($run);
+        return ['valid' => $inserted, 'inserted' => $inserted, 'updated' => $updated, 'skipped' => $same, 'warnings' => $warnings];
+    }
+
+    // ---- Rooms of an exam cycle ------------------------------------------------------------
+
+    /** Active rooms with a `selected` flag for the cycle, plus inactive rooms that are still selected. */
+    public static function cycleRooms(int $cycleId): array
+    {
+        DutyService::cycle($cycleId);
+        $stmt = Db::conn()->prepare('SELECT room_id FROM exam_cycle_rooms WHERE exam_cycle_id = :c');
+        $stmt->execute(['c' => $cycleId]);
+        $selected = array_flip(array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)));
+        $out = [];
+        foreach (self::all() as $r) {
+            $r['selected'] = isset($selected[$r['id']]);
+            if ($r['is_active'] || $r['selected']) {
+                $out[] = $r;
+            }
+        }
+        return $out;
+    }
+
+    /** @param list<int> $roomIds */
+    public static function setCycleRooms(int $cycleId, array $roomIds): int
+    {
+        DutyService::cycle($cycleId);
+        $ids = array_values(array_unique(array_map('intval', $roomIds)));
+        if ($ids) {
+            $in = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = Db::conn()->prepare("SELECT COUNT(*) FROM exam_rooms WHERE id IN ({$in})");
+            $stmt->execute($ids);
+            if ((int) $stmt->fetchColumn() !== count($ids)) {
+                throw new HttpException(422, 'VALIDATION', 'Unknown room in the selection');
+            }
+        }
+        Db::transaction(function (PDO $pdo) use ($cycleId, $ids): void {
+            $pdo->prepare('DELETE FROM exam_cycle_rooms WHERE exam_cycle_id = :c')->execute(['c' => $cycleId]);
+            $ins = $pdo->prepare('INSERT INTO exam_cycle_rooms (exam_cycle_id, room_id) VALUES (:c, :r)');
+            foreach ($ids as $id) {
+                $ins->execute(['c' => $cycleId, 'r' => $id]);
+            }
+        });
+        return count($ids);
+    }
+
+    // ---- Automatic allotment ---------------------------------------------------------------
+
+    /**
+     * Seat every regular session of the cycle in the cycle's chosen rooms.
+     * $mode 'all' replaces the seating of every session; 'empty' only fills sessions with no seating yet.
+     * With $dryRun the plan is returned without saving.
+     *
+     * @return array{sessions:list<array>, allotted:int, kept:int, rooms:int, seated:int, unseated:int, saved:bool}
+     */
+    public static function allot(int $cycleId, string $mode, bool $dryRun): array
+    {
+        $pdo = Db::conn();
+        $roster = DutyService::roster($cycleId, $pdo);
+        if ($roster['status'] === 'PUBLISHED') {
+            throw new HttpException(409, 'ROSTER_PUBLISHED', 'This duty roster is published. Unpublish it before changing the seating.');
+        }
+        $rooms = array_values(array_filter(self::cycleRooms($cycleId), fn ($r) => $r['selected']));
+        if (!$rooms) {
+            throw new HttpException(422, 'NO_ROOMS', 'Choose the rooms for this exam cycle first');
+        }
+        // Two rooms printed with the same name would clash in the seating (it is keyed by room name).
+        $labels = [];
+        foreach ($rooms as $r) {
+            $labels[mb_strtolower($r['label'])][] = $r['label'] . ($r['floor'] ? ' (' . $r['floor'] . ')' : '');
+        }
+        $clash = array_filter($labels, fn ($l) => count($l) > 1);
+        if ($clash) {
+            throw new HttpException(422, 'ROOM_NAME_CLASH', 'These rooms have the same name in the seating: '
+                . implode('; ', array_map(fn ($l) => implode(' / ', $l), $clash)) . '. Rename one of them in Admin > Rooms & Capacity.');
+        }
+        $slots = DutyService::examSlots($cycleId, $pdo);
+        if (!$slots) {
+            throw new HttpException(422, 'NO_EXAMS', 'This exam cycle has no scheduled exams yet');
+        }
+        $hasSeating = [];
+        $stmt = $pdo->prepare('SELECT DISTINCT exam_date, time_slot_id FROM duty_rooms WHERE roster_id = :r');
+        $stmt->execute(['r' => $roster['id']]);
+        foreach ($stmt->fetchAll() as $s) {
+            $hasSeating[$s['exam_date'] . '|' . (int) $s['time_slot_id']] = true;
+        }
+
+        $stmt = $pdo->prepare(
+            "SELECT e.exam_date, e.time_slot_id, e.course_code, e.semester, e.student_count, p.name AS program
+             FROM exam_entries e JOIN programs p ON p.id = e.program_id
+             WHERE e.exam_cycle_id = :c AND e.exam_type = 'REGULAR'
+             ORDER BY e.exam_date, e.time_slot_id, p.name, e.semester, e.course_code"
+        );
+        $stmt->execute(['c' => $cycleId]);
+        $entries = [];
+        foreach ($stmt->fetchAll() as $e) {
+            $entries[$e['exam_date'] . '|' . (int) $e['time_slot_id']][] = $e;
+        }
+
+        $seating = [];
+        $sessions = [];
+        $kept = 0;
+        $totalRooms = 0;
+        $seatedAll = 0;
+        $unseatedAll = 0;
+        foreach ($slots as $k => $slot) {
+            $key = $slot['exam_date'] . '|' . $slot['time_slot_id'];
+            if ($mode === 'empty' && isset($hasSeating[$key])) {
+                $kept++;
+                continue;
+            }
+            $plan = self::planSession($entries[$key] ?? [], $rooms);
+            $seating[] = ['exam_date' => $slot['exam_date'], 'time_slot_id' => $slot['time_slot_id'], 'rooms' => $plan['rooms']];
+            $seated = array_sum(array_column($plan['rooms'], 1));
+            $unseated = array_sum(array_column($plan['unseated'], 'students'));
+            $sessions[] = [
+                'exam_date' => $slot['exam_date'], 'time_slot_label' => $slot['time_slot_label'],
+                'registered' => $slot['total_students'], 'seated' => $seated, 'unseated' => $unseated,
+                'rooms' => count($plan['rooms']), 'capacity' => array_sum(array_column($rooms, 'capacity')),
+                'unseated_groups' => $plan['unseated'],
+            ];
+            $totalRooms += count($plan['rooms']);
+            $seatedAll += $seated;
+            $unseatedAll += $unseated;
+        }
+        if (!$dryRun && $seating) {
+            DutyService::replaceSeating($cycleId, $seating);
+        }
+        return ['sessions' => $sessions, 'allotted' => count($seating), 'kept' => $kept, 'rooms' => $totalRooms,
+            'seated' => $seatedAll, 'unseated' => $unseatedAll, 'saved' => !$dryRun && (bool) $seating];
+    }
+
+    /**
+     * Seat one session. Each date-sheet entry (programme + semester + paper) is a group; a room takes
+     * at most its paper limit (one per desk) of any one paper. Rooms are filled in order; within a room
+     * the group already started goes first, then the largest group left whose paper still fits.
+     *
+     * @param list<array> $entries exam_entries rows of the session
+     * @param list<array> $rooms   chosen rooms, in fill order
+     * @return array{rooms:list<array>, unseated:list<array{program:string,semester:int,course_code:string,students:int}>}
+     */
+    public static function planSession(array $entries, array $rooms): array
+    {
+        $groups = [];
+        foreach ($entries as $e) {
+            $code = strtoupper(trim((string) $e['course_code']));
+            $groups[] = ['program' => trim((string) $e['program']), 'semester' => (int) $e['semester'], 'code' => $code,
+                'left' => (int) $e['student_count'], 'started' => false];
+        }
+        // Largest groups first; ties keep the date-sheet order (programme name).
+        $idx = array_keys($groups);
+        usort($idx, fn ($a, $b) => [$groups[$b]['left'], $a] <=> [$groups[$a]['left'], $b]);
+
+        $out = [];
+        foreach ($rooms as $room) {
+            if (!array_filter($groups, fn ($g) => $g['left'] > 0)) {
+                break;
+            }
+            $space = $room['capacity'];
+            $limit = self::paperLimit($room);
+            $perPaper = [];
+            $placed = [];   // group index => students
+            while ($space > 0) {
+                $pick = null;
+                foreach ([true, false] as $wantStarted) {
+                    foreach ($idx as $i) {
+                        $g = $groups[$i];
+                        if ($g['left'] > 0 && $g['started'] === $wantStarted && ($perPaper[$g['code']] ?? 0) < $limit) {
+                            $pick = $i;
+                            break 2;
+                        }
+                    }
+                }
+                if ($pick === null) {
+                    break;
+                }
+                $g = &$groups[$pick];
+                $n = min($space, $g['left'], $limit - ($perPaper[$g['code']] ?? 0));
+                $g['left'] -= $n;
+                $g['started'] = $g['left'] > 0;
+                unset($g);
+                $perPaper[$groups[$pick]['code']] = ($perPaper[$groups[$pick]['code']] ?? 0) + $n;
+                $placed[$pick] = ($placed[$pick] ?? 0) + $n;
+                $space -= $n;
+            }
+            if (!$placed) {
+                continue;
+            }
+            $programs = [];
+            $codes = [];
+            foreach ($placed as $i => $n) {
+                $g = $groups[$i];
+                $pk = DutyService::programKey($g['program'], $g['semester']);
+                $programs[$pk] ??= ['program' => $g['program'], 'semester' => $g['semester'], 'students' => 0];
+                $programs[$pk]['students'] += $n;
+                // Only codes the seating can store as they are (combined "A / B" codes are left out).
+                if ($g['code'] !== '' && DutyService::splitCodes($g['code']) === [$g['code']]) {
+                    $codes[$g['code']] = true;
+                }
+            }
+            $out[] = [$room['label'], array_sum($placed), implode(', ', array_keys($codes)), $room['centre'], array_values($programs), (string) ($room['floor'] ?? '')];
+        }
+        $unseated = [];
+        foreach ($groups as $g) {
+            if ($g['left'] > 0) {
+                $unseated[] = ['program' => $g['program'], 'semester' => $g['semester'], 'course_code' => $g['code'], 'students' => $g['left']];
+            }
+        }
+        return ['rooms' => $out, 'unseated' => $unseated];
+    }
+}

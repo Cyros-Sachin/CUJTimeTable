@@ -130,6 +130,27 @@ pool per slot gets small and the page reports unfilled duties.
 
 Tables come from `db/migrations/005_invigilation_duties.sql` and `006_duty_seating_rooms.sql` (applied automatically on start).
 
+## Rooms, seating capacity and automatic seating
+
+Exam Cell only.
+
+- **Admin > Rooms & Capacity** is the master list of examination rooms: centre (building), floor, room / class,
+  desks, seats per desk and seating capacity (blank = desks x seats per desk; for mixed desks give the total
+  desks and capacity and leave seats per desk blank). Add rooms one by one, or upload the Excel: the
+  template, or the old *Seating Capacity* sheet as it is (Building / Floor / Room / Qtr / Desk Capacity
+  "32 * 2 = 64" / Seating Capacity; blank Building / Floor carry down; a row with only "6 * 3 = 18" adds
+  those desks to the room above; a room name repeated on another floor gets the department added).
+  Rows are matched on Centre + Room, so re-uploading updates rooms. *Order* is the order rooms are filled.
+- **Invigilation Duties > Seating** tab, per exam cycle: tick the rooms to use (by centre or one by one) and
+  save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
+  Rules: students of one paper get at most one seat per desk (a room takes at most *Desks* students of
+  any one paper, so papers sit side by side); rooms are filled in order and a programme carries on into
+  the next room before a new one starts; re-appear sessions are not touched. Students that do not fit are
+  listed per session. The result is the normal seating (same as uploading the seating Excel), so the
+  *Seating template* download shows it for checking / editing, and the rotation posts teachers room-wise.
+
+Tables: `exam_rooms`, `exam_cycle_rooms` (`db/migrations/022_exam_rooms.sql`).
+
 ## Common operations
 
 **Back up the database:**

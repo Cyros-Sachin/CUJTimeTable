@@ -7,6 +7,7 @@ $tabs = [
     'sessions-cycles' => 'Sessions & Cycles',
     'users' => 'Users',
     'staff' => 'Duty Staff',
+    'rooms' => 'Rooms & Capacity',
     'branding' => 'Letterhead & Signature',
     'audit-log' => 'Audit Log',
 ];
