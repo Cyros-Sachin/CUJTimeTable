@@ -149,52 +149,86 @@ class RoomService
         return array_sum(array_map(fn ($r) => (int) $r[0] * (int) $r[1], $rows));
     }
 
-    /** Order the seats of one desk are used in when not all are: the ends first (A, then the last), then the middle. */
+    /**
+     * Order the seats of one desk are used in when not all are: the two ends first, then each time the
+     * seat farthest from the seats taken (5 seats: A, E, C, B, D), so students keep a gap where they can.
+     */
     public static function seatOrder(int $seats): array
     {
         $order = [0];
         if ($seats > 1) {
             $order[] = $seats - 1;
         }
-        for ($i = 1; $i < $seats - 1; $i++) {
-            $order[] = $i;
+        while (count($order) < $seats) {
+            $best = null;
+            $bestDist = -1;
+            for ($i = 0; $i < $seats; $i++) {
+                if (in_array($i, $order, true)) {
+                    continue;
+                }
+                $dist = min(array_map(fn ($o) => abs($o - $i), $order));
+                if ($dist > $bestDist) {
+                    $best = $i;
+                    $bestDist = $dist;
+                }
+            }
+            $order[] = $best;
         }
         return $order;
     }
 
     /**
      * Which seats of each desk may be used when the room is to take only $cap students (fewer than
-     * its seats): first one seat on every desk, then a second seat desk by desk from the front row,
-     * and so on, so the students are spread over the whole room. Seats used on a desk follow
-     * seatOrder() (a 3-seat desk with 2 students keeps the middle seat empty).
+     * its seats). First one seat on every desk. Then, while students are left, the next seat of a desk
+     * (in seatOrder()) is chosen: seats that still leave an empty seat beside every student first
+     * (e.g. seat C of a 3-seat desk: A _ C), then desks with the fewest students, then front row first,
+     * desk by desk. So 24 students in 6x2 + 6x3 + 6x2 (42 seats) sit one per desk, with the 3-seat
+     * desks taking two (A _ C): nobody sits right next to another student.
      *
      * @param list<array{0:int,1:int}> $rows
      * @return list<list<list<int>>> per row, per desk: the seat positions in use (sorted)
      */
     public static function seatMask(array $rows, int $cap): array
     {
-        $count = [];
-        foreach ($rows as $ri => [$desks]) {
-            $count[$ri] = array_fill(0, $desks, 0);
-        }
         $left = max(0, $cap);
-        $maxSeats = $rows ? max(array_column($rows, 1)) : 0;
-        for ($k = 1; $k <= $maxSeats && $left > 0; $k++) {
+        $count = [];
+        $orders = [];
+        foreach ($rows as $ri => [$desks, $seats]) {
+            $orders[$ri] = self::seatOrder($seats);
+            $count[$ri] = array_fill(0, $desks, 0);
+            for ($d = 0; $d < $desks && $left > 0; $d++) {
+                $count[$ri][$d] = 1;
+                $left--;
+            }
+        }
+        while ($left > 0) {
+            $best = null;
+            $bestKey = null;
             foreach ($rows as $ri => [$desks, $seats]) {
-                if ($seats < $k) {
-                    continue;
-                }
-                for ($d = 0; $d < $desks && $left > 0; $d++) {
-                    $count[$ri][$d]++;
-                    $left--;
+                foreach ($count[$ri] as $d => $n) {
+                    if ($n >= $seats) {
+                        continue;
+                    }
+                    $taken = array_slice($orders[$ri], 0, $n);
+                    $next = $orders[$ri][$n];
+                    $gap = min(array_map(fn ($o) => abs($o - $next), $taken)) >= 2;
+                    $key = [$gap ? 0 : 1, $n, $ri, $d];
+                    if ($bestKey === null || $key < $bestKey) {
+                        $bestKey = $key;
+                        $best = [$ri, $d];
+                    }
                 }
             }
+            if ($best === null) {
+                break;
+            }
+            $count[$best[0]][$best[1]]++;
+            $left--;
         }
         $mask = [];
         foreach ($rows as $ri => [$desks, $seats]) {
-            $order = self::seatOrder($seats);
             foreach ($count[$ri] as $d => $n) {
-                $use = array_slice($order, 0, $n);
+                $use = array_slice($orders[$ri], 0, $n);
                 sort($use);
                 $mask[$ri][$d] = $use;
             }
@@ -396,7 +430,7 @@ class RoomService
         $notes->setTitle('Notes');
         foreach ([
             'One row per room / class. Centre and Room / Class are required, and either Rows Layout or Desks.',
-            'Rows Layout (optional): the desk rows of the room, front to back. "7x2, 7x2, 8x2, 8x2" = 4 rows of 7, 7, 8 and 8 desks with 2 seats each; "2x7x2, 2x8x3" = 2 rows of 7 desks x 2 seats and 2 rows of 8 desks x 3 seats. When given, Desks and Seats per Desk are worked out from it, and Seating Capacity may be left blank (every seat) or set lower to seat fewer students (e.g. 24 in a room of 42 seats: one per desk first, then a second seat from the front row).',
+            'Rows Layout (optional): the desk rows of the room, front to back. "7x2, 7x2, 8x2, 8x2" = 4 rows of 7, 7, 8 and 8 desks with 2 seats each; "2x7x2, 2x8x3" = 2 rows of 7 desks x 2 seats and 2 rows of 8 desks x 3 seats. When given, Desks and Seats per Desk are worked out from it, and Seating Capacity may be left blank (every seat) or set lower to seat fewer students (e.g. 24 in a room of 42 seats: one per desk first, then seats that keep an empty seat beside each student, such as the far end of a 3-seat desk, then the rest from the front row).',
             'Seating Capacity = Desks x Seats per Desk when left blank. For a room with mixed desks (e.g. 12 desks of 2 and 6 desks of 3) give the total desks (18) and the total capacity (42) and leave Seats per Desk blank.',
             'Students of one paper never get more than one seat per desk, so Desks is also the most students of one paper the room takes.',
             'Rows are matched on Centre + Room / Class: an existing room is updated, a new one is added. Rooms not in the file are left as they are.',

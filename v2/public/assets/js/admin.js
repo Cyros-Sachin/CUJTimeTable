@@ -903,19 +903,46 @@ function compactRows(rows) {
   return parts.join(', ');
 }
 
-/** Seats used on each desk when a room is to take only `cap` students (same rule as RoomService::seatMask). */
-function seatMask(rows, cap) {
-  const count = rows.map((r) => new Array(r.d).fill(0));
-  let left = Math.max(0, cap);
-  const maxSeats = Math.max(0, ...rows.map((r) => r.s));
-  for (let k = 1; k <= maxSeats && left > 0; k++) {
-    rows.forEach((r, ri) => {
-      if (r.s < k) return;
-      for (let d = 0; d < r.d && left > 0; d++) { count[ri][d]++; left--; }
-    });
+/** Order the seats of a desk are used in: ends first, then the seat farthest from those taken (as RoomService::seatOrder). */
+function seatOrder(s) {
+  const o = [0];
+  if (s > 1) o.push(s - 1);
+  while (o.length < s) {
+    let best = -1; let bestDist = -1;
+    for (let i = 0; i < s; i++) {
+      if (o.includes(i)) continue;
+      const dist = Math.min(...o.map((x) => Math.abs(x - i)));
+      if (dist > bestDist) { best = i; bestDist = dist; }
+    }
+    o.push(best);
   }
-  const order = (s) => { const o = [0]; if (s > 1) o.push(s - 1); for (let i = 1; i < s - 1; i++) o.push(i); return o; };
-  return rows.map((r, ri) => count[ri].map((n) => new Set(order(r.s).slice(0, n))));
+  return o;
+}
+
+/**
+ * Seats used on each desk when a room is to take only `cap` students (same rule as
+ * RoomService::seatMask): one per desk first, then seats that keep an empty seat beside every
+ * student, then desks with the fewest students, front row first.
+ */
+function seatMask(rows, cap) {
+  let left = Math.max(0, cap);
+  const orders = rows.map((r) => seatOrder(r.s));
+  const count = rows.map((r) => Array.from({ length: r.d }, () => (left > 0 ? (left--, 1) : 0)));
+  const less = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] < b[i]; } return false; };
+  while (left > 0) {
+    let best = null; let bestKey = null;
+    rows.forEach((r, ri) => count[ri].forEach((n, d) => {
+      if (n >= r.s) return;
+      const next = orders[ri][n];
+      const gap = Math.min(...orders[ri].slice(0, n).map((x) => Math.abs(x - next))) >= 2;
+      const key = [gap ? 0 : 1, n, ri, d];
+      if (!bestKey || less(key, bestKey)) { bestKey = key; best = [ri, d]; }
+    }));
+    if (!best) break;
+    count[best[0]][best[1]]++;
+    left--;
+  }
+  return rows.map((r, ri) => count[ri].map((n) => new Set(orders[ri].slice(0, n))));
 }
 
 /**
@@ -1040,7 +1067,7 @@ function openRoomModal(item, onSaved) {
     el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-2' }, [
       el('label', { class: 'small fw-semibold mb-0' }, 'Students to seat'),
       f.limit,
-      el('span', { class: 'form-text mt-0' }, 'Blank = every seat. Lower to seat fewer (e.g. 24 of 42): one per desk first, then a second seat from the front row.'),
+      el('span', { class: 'form-text mt-0' }, 'Blank = every seat. Lower to seat fewer (e.g. 24 of 42): one per desk first, then seats that keep a gap beside each student (A _ C on 3-seat desks), then the rest from the front row.'),
     ]),
     el('div', { class: 'small fw-semibold mb-1' }, 'Room picture'),
     preview,
