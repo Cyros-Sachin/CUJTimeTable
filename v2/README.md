@@ -145,6 +145,9 @@ Exam Cell only.
   desk, e.g. B2 = 7x2, 7x2, 8x2, 8x2 (Excel column *Rows Layout*: `2x7x2, 2x8x2`; rows x desks x seats, or
   desks x seats per row). The room editor builds them row by row with a picture of the room; desks, seats per
   desk and capacity come from the rows. Rooms without rows are treated as one block of their totals.
+  *Students to seat* (Excel: *Seating Capacity* lower than the rows' seats) seats fewer students than the
+  room has seats, e.g. 24 of 42: one seat on every desk first, then a second seat desk by desk from the
+  front row (on 3-seat desks the middle seat is the one left empty).
 - **Invigilation Duties > Seating** tab, per exam cycle: tick the rooms to use (by centre or one by one) and
   save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
   Rules: rooms are filled desk by desk along their rows; each seat position (seat A, seat B, ...) keeps

@@ -903,6 +903,21 @@ function compactRows(rows) {
   return parts.join(', ');
 }
 
+/** Seats used on each desk when a room is to take only `cap` students (same rule as RoomService::seatMask). */
+function seatMask(rows, cap) {
+  const count = rows.map((r) => new Array(r.d).fill(0));
+  let left = Math.max(0, cap);
+  const maxSeats = Math.max(0, ...rows.map((r) => r.s));
+  for (let k = 1; k <= maxSeats && left > 0; k++) {
+    rows.forEach((r, ri) => {
+      if (r.s < k) return;
+      for (let d = 0; d < r.d && left > 0; d++) { count[ri][d]++; left--; }
+    });
+  }
+  const order = (s) => { const o = [0]; if (s > 1) o.push(s - 1); for (let i = 1; i < s - 1; i++) o.push(i); return o; };
+  return rows.map((r, ri) => count[ri].map((n) => new Set(order(r.s).slice(0, n))));
+}
+
 /**
  * Add / edit a room. Seating is either desk rows (each row: desks front to back x seats per desk,
  * rows may differ, e.g. 2 rows of 7 x 2 and 2 rows of 8 x 3) with a live picture of the room, or
@@ -924,7 +939,9 @@ function openRoomModal(item, onSaved) {
     desks: input({ type: 'number', min: '1', max: '1000', value: item?.desks ?? '' }),
     seats_per_desk: input({ type: 'number', min: '1', max: '10', value: item?.seats_per_desk ?? '' }),
     capacity: input({ type: 'number', min: '1', max: '1000', value: item?.capacity ?? '' }),
+    limit: input({ type: 'number', min: '1', max: '1000', value: item?.rows && item.capacity < item.seats ? String(item.capacity) : '', placeholder: 'every seat', style: 'width:8rem' }),
   };
+  f.limit.addEventListener('input', () => renderPreview());
   const errorBox = el('div');
   const quick = { n: input({ type: 'number', min: '1', max: '40', value: '4', style: 'width:5rem' }), d: input({ type: 'number', min: '1', max: '100', value: '8', style: 'width:5rem' }), s: el('select', { class: 'form-select form-select-sm', style: 'width:5rem' }, [1, 2, 3, 4, 5, 6].map((v) => el('option', { value: String(v), ...(v === 2 ? { selected: 'selected' } : {}) }, String(v)))) };
   const rowsTable = el('div');
@@ -991,17 +1008,27 @@ function openRoomModal(item, onSaved) {
       return;
     }
     const maxDesks = Math.max(...valid.map((r) => r.d));
-    const box = 'display:inline-block;width:14px;height:10px;border:1px solid #6b7280;background:#fff;margin:0 1px;';
+    const desks = valid.reduce((n, r) => n + r.d, 0);
+    const seats = valid.reduce((n, r) => n + r.d * r.s, 0);
+    const limit = parseInt(f.limit.value, 10) || 0;
+    const limited = limit > 0 && limit < seats;
+    const mask = limited ? seatMask(rows.map((r) => ({ d: Math.max(0, r.d), s: r.s })), limit) : null;
+    const box = 'display:inline-block;width:14px;height:10px;border:1px solid #6b7280;margin:0 1px;';
+    const seatBox = (ri, d, s) => el('span', { style: box + (mask ? (mask[ri][d].has(s) ? 'background:#93b4e8;' : 'background:#fff;border-style:dashed;border-color:#c4c9d1;') : 'background:#fff;') });
     preview.appendChild(el('div', { class: 'small text-center text-muted mb-1' }, '▲ Front (board / invigilator) ▲'));
     preview.appendChild(el('div', { class: 'd-flex gap-3 align-items-start', style: 'min-width:max-content;' }, rows.map((r, i) => el('div', { class: 'text-center' }, [
       el('div', { class: 'small fw-semibold' }, `ROW ${i + 1}`),
       el('div', { class: 'small text-muted mb-1' }, `${r.d} × ${r.s}`),
-      ...Array.from({ length: Math.min(r.d, maxDesks) }, () => el('div', { style: 'margin-bottom:2px;line-height:0;' }, Array.from({ length: r.s }, () => el('span', { style: box })))),
+      ...Array.from({ length: Math.min(Math.max(0, r.d), maxDesks) }, (_, d) => el('div', { style: 'margin-bottom:2px;line-height:0;' }, Array.from({ length: r.s }, (__, s) => seatBox(i, d, s)))),
     ]))));
-    const desks = valid.reduce((n, r) => n + r.d, 0);
-    const seats = valid.reduce((n, r) => n + r.d * r.s, 0);
-    totalsLine.textContent = `${rows.length} row(s) · ${desks} desks · ${seats} seats · at most ${desks} students of one paper (one per desk)`;
-    totalsLine.classList.toggle('text-danger', seats > 1000 || desks > 1000);
+    if (mask) preview.appendChild(el('div', { class: 'small text-muted mt-1' }, 'Blue = seat used, dashed = kept empty.'));
+    const taking = limited ? limit : seats;
+    totalsLine.textContent = `${rows.length} row(s) · ${desks} desks · ${seats} seats`
+      + (limited ? ` · seats ${limit} students` : '')
+      + ` · at most ${Math.min(desks, taking)} students of one paper (one per desk)`;
+    const over = limit > seats;
+    totalsLine.classList.toggle('text-danger', seats > 1000 || desks > 1000 || over);
+    if (over) totalsLine.textContent += ` · students to seat is more than the ${seats} seats`;
   }
 
   rowsPane.append(
@@ -1010,6 +1037,11 @@ function openRoomModal(item, onSaved) {
       el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: () => addRows(Math.max(1, parseInt(quick.n.value, 10) || 1), Math.max(1, parseInt(quick.d.value, 10) || 1), Number(quick.s.value)) }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add rows']),
     ]),
     rowsTable,
+    el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-2' }, [
+      el('label', { class: 'small fw-semibold mb-0' }, 'Students to seat'),
+      f.limit,
+      el('span', { class: 'form-text mt-0' }, 'Blank = every seat. Lower to seat fewer (e.g. 24 of 42): one per desk first, then a second seat from the front row.'),
+    ]),
     el('div', { class: 'small fw-semibold mb-1' }, 'Room picture'),
     preview,
     totalsLine,
@@ -1054,6 +1086,7 @@ function openRoomModal(item, onSaved) {
       const valid = rows.filter((r) => r.d > 0);
       if (!valid.length) { errorBox.appendChild(el('div', { class: 'alert alert-danger py-2 small' }, 'Add at least one row of desks, or choose "Totals only".')); return; }
       body.layout = valid.map((r) => `${r.d}x${r.s}`).join(',');
+      if (f.limit.value.trim() !== '') body.capacity = num(f.limit.value);
     } else {
       body.layout = '';
       body.desks = num(f.desks.value);
@@ -1136,7 +1169,7 @@ async function renderRooms() {
         el('td', { class: 'small text-nowrap' }, r.rows ? [el('div', {}, `${r.rows.length} rows`), el('div', { class: 'text-muted' }, compactRows(r.rows))] : el('span', { class: 'text-muted' }, 'totals only')),
         el('td', {}, String(r.desks)),
         el('td', {}, r.seats_per_desk ? String(r.seats_per_desk) : 'mixed'),
-        el('td', { class: 'fw-semibold' }, String(r.capacity)),
+        el('td', { class: 'fw-semibold text-nowrap' }, r.capacity < r.seats ? [String(r.capacity), el('div', { class: 'small text-muted fw-normal' }, `of ${r.seats} seats`)] : String(r.capacity)),
         el('td', {}, String(r.paper_limit)),
         el('td', {}, r.is_active ? el('span', { class: 'chip chip-open' }, 'Active') : el('span', { class: 'chip chip-neutral' }, 'Inactive')),
         el('td', { class: 'text-end text-nowrap' }, [

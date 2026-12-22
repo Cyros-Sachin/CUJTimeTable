@@ -59,6 +59,8 @@ class RoomService
         $r['seats_per_desk'] = $r['seats_per_desk'] !== null ? (int) $r['seats_per_desk'] : null;
         $r['layout'] = isset($r['layout']) && $r['layout'] !== '' ? $r['layout'] : null;   // migration 023
         $r['rows'] = $r['layout'] !== null ? (self::parseLayout($r['layout']) ?: null) : null;
+        // Seats in the room (from the rows); capacity may be lower: the students the room is to take.
+        $r['seats'] = $r['rows'] ? self::layoutSeats($r['rows']) : $r['capacity'];
         $r['label'] = self::label($r['centre'], $r['name']);
         $r['paper_limit'] = self::paperLimit($r);
         return $r;
@@ -141,6 +143,65 @@ class RoomService
         return implode(', ', $parts);
     }
 
+    /** Seats in the desk rows. */
+    public static function layoutSeats(array $rows): int
+    {
+        return array_sum(array_map(fn ($r) => (int) $r[0] * (int) $r[1], $rows));
+    }
+
+    /** Order the seats of one desk are used in when not all are: the ends first (A, then the last), then the middle. */
+    public static function seatOrder(int $seats): array
+    {
+        $order = [0];
+        if ($seats > 1) {
+            $order[] = $seats - 1;
+        }
+        for ($i = 1; $i < $seats - 1; $i++) {
+            $order[] = $i;
+        }
+        return $order;
+    }
+
+    /**
+     * Which seats of each desk may be used when the room is to take only $cap students (fewer than
+     * its seats): first one seat on every desk, then a second seat desk by desk from the front row,
+     * and so on, so the students are spread over the whole room. Seats used on a desk follow
+     * seatOrder() (a 3-seat desk with 2 students keeps the middle seat empty).
+     *
+     * @param list<array{0:int,1:int}> $rows
+     * @return list<list<list<int>>> per row, per desk: the seat positions in use (sorted)
+     */
+    public static function seatMask(array $rows, int $cap): array
+    {
+        $count = [];
+        foreach ($rows as $ri => [$desks]) {
+            $count[$ri] = array_fill(0, $desks, 0);
+        }
+        $left = max(0, $cap);
+        $maxSeats = $rows ? max(array_column($rows, 1)) : 0;
+        for ($k = 1; $k <= $maxSeats && $left > 0; $k++) {
+            foreach ($rows as $ri => [$desks, $seats]) {
+                if ($seats < $k) {
+                    continue;
+                }
+                for ($d = 0; $d < $desks && $left > 0; $d++) {
+                    $count[$ri][$d]++;
+                    $left--;
+                }
+            }
+        }
+        $mask = [];
+        foreach ($rows as $ri => [$desks, $seats]) {
+            $order = self::seatOrder($seats);
+            foreach ($count[$ri] as $d => $n) {
+                $use = array_slice($order, 0, $n);
+                sort($use);
+                $mask[$ri][$d] = $use;
+            }
+        }
+        return $mask;
+    }
+
     /**
      * The desk rows the allotment fills: the room's layout, or rows made up from the totals
      * (desks with the larger seat count first, so the capacity comes out exact).
@@ -198,7 +259,12 @@ class RoomService
                 // The rows decide desks, seats per desk and capacity.
                 $data['layout'] = self::formatLayout($rows);
                 $data['desks'] = array_sum(array_column($rows, 0));
-                $data['capacity'] = array_sum(array_map(fn ($r) => $r[0] * $r[1], $rows));
+                // Capacity: the students to seat, at most the seats in the rows (blank = every seat).
+                $seats = self::layoutSeats($rows);
+                if (isset($data['capacity']) && (int) $data['capacity'] > $seats) {
+                    throw new HttpException(422, 'VALIDATION', 'Validation failed', ['capacity' => "The rows have {$seats} seats: the room can take at most {$seats} students"]);
+                }
+                $data['capacity'] = isset($data['capacity']) ? (int) $data['capacity'] : $seats;
                 $seatKinds = array_unique(array_column($rows, 1));
                 $data['seats_per_desk'] = count($seatKinds) === 1 ? (int) reset($seatKinds) : null;
                 if ($data['desks'] > 1000) {
@@ -330,7 +396,7 @@ class RoomService
         $notes->setTitle('Notes');
         foreach ([
             'One row per room / class. Centre and Room / Class are required, and either Rows Layout or Desks.',
-            'Rows Layout (optional): the desk rows of the room, front to back. "7x2, 7x2, 8x2, 8x2" = 4 rows of 7, 7, 8 and 8 desks with 2 seats each; "2x7x2, 2x8x3" = 2 rows of 7 desks x 2 seats and 2 rows of 8 desks x 3 seats. When given, Desks, Seats per Desk and Seating Capacity are worked out from it.',
+            'Rows Layout (optional): the desk rows of the room, front to back. "7x2, 7x2, 8x2, 8x2" = 4 rows of 7, 7, 8 and 8 desks with 2 seats each; "2x7x2, 2x8x3" = 2 rows of 7 desks x 2 seats and 2 rows of 8 desks x 3 seats. When given, Desks and Seats per Desk are worked out from it, and Seating Capacity may be left blank (every seat) or set lower to seat fewer students (e.g. 24 in a room of 42 seats: one per desk first, then a second seat from the front row).',
             'Seating Capacity = Desks x Seats per Desk when left blank. For a room with mixed desks (e.g. 12 desks of 2 and 6 desks of 3) give the total desks (18) and the total capacity (42) and leave Seats per Desk blank.',
             'Students of one paper never get more than one seat per desk, so Desks is also the most students of one paper the room takes.',
             'Rows are matched on Centre + Room / Class: an existing room is updated, a new one is added. Rooms not in the file are left as they are.',
@@ -490,7 +556,13 @@ class RoomService
                 }
                 $layout = self::formatLayout($rowsL);
                 $desks = array_sum(array_column($rowsL, 0));
-                $cap = array_sum(array_map(fn ($x) => $x[0] * $x[1], $rowsL));
+                $seatsL = self::layoutSeats($rowsL);
+                // A Seating Capacity below the seats of the rows = the students the room is to take.
+                $cap = $capRaw !== '' && ctype_digit($capRaw) && (int) $capRaw >= 1 ? (int) $capRaw : $seatsL;
+                if ($cap > $seatsL) {
+                    $errors[] = ['row' => $r, 'field' => 'capacity', 'message' => "Seating Capacity {$cap} is more than the {$seatsL} seats of the Rows Layout"];
+                    continue;
+                }
                 $kinds = array_unique(array_column($rowsL, 1));
                 $per = count($kinds) === 1 ? (int) reset($kinds) : null;
             }
@@ -798,11 +870,15 @@ class RoomService
             $placed = [];    // group index => students in this room
             $map = [];       // group index => index in this room's seat map
             $rowsOut = [];
-            foreach (self::seatRows($room) as [$desks, $seats]) {
+            $roomRows = self::seatRows($room);
+            // A room to take fewer students than its seats uses only some seats of each desk.
+            $mask = !empty($room['rows']) && (int) $room['capacity'] < self::layoutSeats($roomRows)
+                ? self::seatMask($roomRows, (int) $room['capacity']) : null;
+            foreach ($roomRows as $ri => [$desks, $seats]) {
                 $cols = array_fill(0, $seats, array_fill(0, $desks, null));
                 for ($d = 0; $d < $desks; $d++) {
                     $used = [];
-                    for ($s = 0; $s < $seats; $s++) {
+                    foreach ($mask !== null ? $mask[$ri][$d] : range(0, $seats - 1) as $s) {
                         $g = $current[$s] ?? null;
                         if ($g === null || $groups[$g]['left'] <= 0 || isset($used[$groups[$g]['paper']])) {
                             $g = $pick($used, $current, $s);
