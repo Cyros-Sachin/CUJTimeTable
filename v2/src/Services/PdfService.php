@@ -210,6 +210,28 @@ class PdfService
         return $mpdf->Output('', 'S');
     }
 
+    /**
+     * Roll-wise seating plans: one page per room per session (SeatPlanService::pages()). Rooms with
+     * more than 9 seat columns are printed landscape.
+     */
+    public static function renderSeatPlanPdf(array $cycle, array $pages, array $extras = []): string
+    {
+        $mpdf = self::newMpdf('A4', ['margin_left' => 8, 'margin_right' => 8, 'margin_top' => 8, 'margin_bottom' => 10, 'margin_footer' => 4]);
+        $mpdf->SetHTMLFooter('<div style="text-align:center;font-size:7.5pt;">Seating Plan &middot; ' . e($cycle['title'] . ' - ' . $cycle['month_year']) . ' &middot; Page {PAGENO} of {nbpg}</div>');
+        $branding = self::brandingParams();
+        foreach ($pages as $page) {
+            $mpdf->AddPage($page['columns'] > 9 ? 'L' : 'P');
+            $mpdf->WriteHTML(View::renderPartial('pdf/seat-plan', $branding + [
+                'cycle' => $cycle,
+                'page' => $page,
+                'issuedOn' => $extras['issued_on'] ?? date('Y-m-d'),
+                'serial' => $extras['serial'] ?? null,
+                'note' => $extras['note'] ?? null,
+            ]));
+        }
+        return $mpdf->Output('', 'S');
+    }
+
     /** Date-wise counts per centre: one section for the Superintendent (all centres) and / or one per Deputy (own centre). */
     public static function renderCentreSummaryPdf(array $overview, array $sections, ?string $dateLabel, array $extras = []): string
     {

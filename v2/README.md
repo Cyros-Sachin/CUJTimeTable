@@ -162,6 +162,30 @@ Exam Cell only.
 
 Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` (`db/migrations/022_exam_rooms.sql`).
 
+## Seating plan with roll numbers, and seating capacity by session
+
+**Duties > Seating plan** (after the seating is allotted or uploaded):
+
+- **Roll lists** (right): download the template (its *Programmes* sheet lists the programme names of
+  the date sheet), fill one row per student (Programme, Semester, Roll No, optional Name, optional
+  Course Code) or one row per range (`25BOT001-25BOT045`), and upload. Uploading a programme +
+  semester replaces its list. A list with a Course Code is used only for that paper (electives); in a
+  session where it is used, the programme's full list skips those students for its other papers.
+- **Seating plan PDF**: one page per room per session, the room drawn as in Admin > Rooms & Capacity
+  (ROW blocks, a column per seat, a line per desk, front at the top) with the roll number on every
+  seat, a colour + letter per programme, column totals, a table of programmes / papers / roll ranges
+  with an *Absent* column, and invigilator signature lines. Choose date, session, centre or room.
+  Seat columns are filled one after another (seat A down every row, then B, ...), largest programme
+  first, so a paper never meets itself on a desk; each programme's list runs on from room to room in
+  the session's room order. Without a list (or when it runs out) a seat shows a serial number such as
+  `MAHIN1-03`. Rooms not in Admin > Rooms & Capacity are drawn one seat per desk, ten desks a row.
+  Rooms with more than 9 seat columns print landscape.
+- **Seating capacity by session (Excel)**: one sheet per date + session in the old Seating Capacity
+  layout (S.no., Building, Floor, Room / Qtr, Desk Capacity `30 * 2 = 60`, Seating Capacity, Students,
+  Alloted to one column per programme, Papers, totals) and a Summary sheet linking to each session.
+
+Table: `exam_roll_numbers` (`db/migrations/025_exam_roll_numbers.sql`).
+
 ## Common operations
 
 **Back up the database:**

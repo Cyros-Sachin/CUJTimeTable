@@ -1664,6 +1664,163 @@ function renderCentreSummary() {
   ])));
 }
 
+// ---- Seating plan (roll-wise, per room) + roll lists + seating capacity by session ---------
+
+let rollSummary = null;
+
+function renderSeatPlan() {
+  const wrap = $('seatPlanWrap');
+  if (!wrap || !overview) return;
+  wrap.innerHTML = '';
+  const slots = (overview.slots || []).filter((s) => s.has_seating);
+  wrap.appendChild(el('h3', { class: 'h6 fw-semibold mb-1' }, 'Seating plan, room-wise with roll numbers'));
+  wrap.appendChild(el('p', { class: 'small text-muted mb-2' }, [
+    'One page per room per session: the room drawn row by row as in Admin > Rooms & Capacity, with the roll number on every seat, ',
+    'the programmes and roll ranges of the room, an "Absent" column and invigilator signatures. Rolls come from the roll lists (right); ',
+    "each programme's list runs on from room to room in order. Without a list the seat shows a serial number.",
+  ]));
+  if (!slots.length) {
+    wrap.appendChild(el('div', { class: 'alert alert-info py-2 small mb-2' }, 'No seating yet. Allot it on the Seating tab (or upload it on the Duty chart tab) first.'));
+  }
+  const sel = (id, label) => el('div', {}, [el('label', { class: 'form-label small mb-1', for: id }, label), el('select', { class: 'form-select form-select-sm', id })]);
+  const filters = el('div', { class: 'row g-2 mb-2' }, [
+    el('div', { class: 'col-6 col-md-3' }, sel('spDate', 'Date')),
+    el('div', { class: 'col-6 col-md-3' }, sel('spSlot', 'Session')),
+    el('div', { class: 'col-6 col-md-3' }, sel('spCentre', 'Centre')),
+    el('div', { class: 'col-6 col-md-3' }, sel('spRoom', 'Room')),
+  ]);
+  const info = el('div', { class: 'small text-muted mb-2' });
+  const pdfBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Seating plan PDF']);
+  const xlsBtn = el('a', { class: 'btn btn-outline-success btn-sm', href: '#' }, [el('i', { class: 'bi bi-file-earmark-spreadsheet me-1' }), 'Seating capacity by session (Excel)']);
+  wrap.append(filters, info, el('div', { class: 'd-flex flex-wrap gap-2' }, [pdfBtn, xlsBtn]),
+    el('div', { class: 'small text-muted mt-2' }, 'The Excel has one sheet per session in the Seating Capacity layout (Building, Floor, Room, Desk Capacity, Seating Capacity, Alloted to) and a Summary sheet, for the date, session and centre chosen above.'));
+
+  const fill = (id, items, allLabel) => {
+    const s = $(id);
+    const cur = s.value;
+    s.innerHTML = '';
+    s.appendChild(el('option', { value: '' }, allLabel));
+    items.forEach(([v, t]) => s.appendChild(el('option', { value: v }, t)));
+    s.value = items.some(([v]) => v === cur) ? cur : '';
+  };
+  const current = () => ({ date: $('spDate').value || null, slot_id: $('spSlot').value || null, centre: $('spCentre').value || null, room: $('spRoom').value || null });
+  const refresh = () => {
+    let f = current();
+    const inDate = slots.filter((s) => !f.date || s.exam_date === f.date);
+    fill('spSlot', [...new Map(inDate.map((s) => [String(s.time_slot_id), s.time_slot_label])).entries()], 'All sessions');
+    f = current();
+    const inSlot = inDate.filter((s) => !f.slot_id || String(s.time_slot_id) === f.slot_id);
+    const rooms = inSlot.flatMap((s) => s.rooms);
+    fill('spCentre', [...new Map(rooms.map((r) => [r.centre, r.centre])).entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })), 'All centres');
+    f = current();
+    const inCentre = rooms.filter((r) => !f.centre || r.centre === f.centre);
+    fill('spRoom', [...new Map(inCentre.map((r) => [r.room, r.room])).entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })), 'All rooms');
+    f = current();
+    const pages = inSlot.reduce((n, s) => n + s.rooms.filter((r) => (!f.centre || r.centre === f.centre) && (!f.room || r.room === f.room)).length, 0);
+    info.textContent = `${pages} page${pages === 1 ? '' : 's'} (one per room per session) in ${inSlot.length} session(s).`;
+    pdfBtn.disabled = pages === 0;
+    xlsBtn.href = `/api/duties/session-capacity-excel${buildQuery({ cycle_id: cycleId, date: f.date, slot_id: f.slot_id, centre: f.centre })}`;
+  };
+  fill('spDate', [...new Map(slots.map((s) => [s.exam_date, `${ddmmyyyy(s.exam_date)} (${s.weekday})`])).entries()].sort((a, b) => a[0].localeCompare(b[0])), 'All days');
+  ['spDate', 'spSlot', 'spCentre', 'spRoom'].forEach((id) => $(id).addEventListener('change', refresh));
+  refresh();
+  pdfBtn.addEventListener('click', () => downloadPdfWithOptions(`/api/duties/seat-plan-pdf${buildQuery({ cycle_id: cycleId, ...current() })}`));
+}
+
+async function renderRolls() {
+  const wrap = $('rollsWrap');
+  if (!wrap) return;
+  try {
+    rollSummary = (await apiGet(`/duties/rolls${buildQuery({ cycle_id: cycleId })}`)).data;
+  } catch (err) {
+    wrap.innerHTML = '';
+    wrap.appendChild(el('p', { class: 'text-danger small mb-0' }, errorMessage(err, 'Could not load the roll lists')));
+    return;
+  }
+  wrap.innerHTML = '';
+  const progs = rollSummary.programmes;
+  const file = el('input', { type: 'file', accept: '.xlsx', class: 'd-none' });
+  const result = el('div', { class: 'mt-2' });
+  const uploadBtn = el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: () => file.click() }, [el('i', { class: 'bi bi-cloud-upload me-1' }), 'Upload roll lists']);
+  const clearBtn = el('button', { type: 'button', class: 'btn btn-outline-danger btn-sm', disabled: rollSummary.total_rolls ? null : 'disabled' }, 'Remove all');
+  wrap.append(
+    el('h3', { class: 'h6 fw-semibold mb-1' }, 'Roll lists'),
+    el('p', { class: 'small text-muted mb-2' }, [
+      'One list per programme + semester, in roll order (a cell may hold a range like 25BOT001-25BOT045; electives can have a list per paper). ',
+      'Download the template: its Programmes sheet has the names to use. Uploading a programme again replaces its list.',
+    ]),
+    el('div', { class: 'd-flex flex-wrap gap-2 mb-2' }, [
+      el('a', { class: 'btn btn-outline-secondary btn-sm', href: `/api/duties/rolls/template${buildQuery({ cycle_id: cycleId })}` }, [el('i', { class: 'bi bi-download me-1' }), 'Template']),
+      uploadBtn, clearBtn, file,
+    ]),
+    el('div', { class: 'small mb-2' }, `${rollSummary.with_rolls} of ${progs.length} programme(s) have a roll list · ${rollSummary.total_rolls} roll numbers.`),
+    result,
+  );
+  if (progs.length) {
+    wrap.appendChild(el('div', { class: 'table-scroll', style: 'max-height: 26rem; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
+      el('thead', {}, el('tr', {}, ['Programme', 'Sem', 'Students', 'Rolls', ''].map((h) => el('th', { class: 'small' }, h)))),
+      el('tbody', {}, progs.map((p) => {
+        const n = p.rolls + Object.values(p.paper_rolls).reduce((a, b) => a + b, 0);
+        return el('tr', {}, [
+          el('td', { class: 'small' }, p.program),
+          el('td', { class: 'small' }, String(p.semester)),
+          el('td', { class: 'small' }, String(p.students)),
+          el('td', { class: 'small' }, Object.keys(p.paper_rolls).length ? `${p.rolls} + ${Object.entries(p.paper_rolls).map(([c, k]) => `${k} (${c})`).join(', ')}` : String(p.rolls)),
+          el('td', {}, n === 0 ? el('span', { class: 'badge text-bg-light border' }, 'none') : p.complete ? el('span', { class: 'badge text-bg-success' }, 'ok') : el('span', { class: 'badge text-bg-warning' }, 'short')),
+        ]);
+      })),
+    ])));
+  } else {
+    wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, 'No papers on the date sheet of this cycle yet.'));
+  }
+
+  clearBtn.addEventListener('click', async () => {
+    if (!await confirmDialog({ title: 'Remove roll lists', message: 'Remove every roll list of this exam cycle?', confirmLabel: 'Remove' })) return;
+    try {
+      await apiSend('DELETE', `/duties/rolls${buildQuery({ cycle_id: cycleId })}`);
+      toast('Roll lists removed');
+      await renderRolls();
+    } catch (err) {
+      toast(errorMessage(err, 'Could not remove the roll lists'), 'error');
+    }
+  });
+  file.addEventListener('change', async () => {
+    const f = file.files[0];
+    file.value = '';
+    if (!f) return;
+    result.innerHTML = '';
+    const send = async (dryRun) => {
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('cycle_id', String(cycleId));
+      fd.append('dry_run', dryRun ? 'true' : 'false');
+      return (await apiUpload('/duties/rolls/import', fd)).data;
+    };
+    try {
+      const check = await send(true);
+      if (check.warnings.length) {
+        result.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' }, [
+          el('div', { class: 'fw-semibold' }, `${check.warnings.length} note(s):`),
+          el('ul', { class: 'mb-0' }, check.warnings.slice(0, 30).map((w) => el('li', {}, `${w.row ? `Row ${w.row}: ` : ''}${w.message}`))),
+        ]));
+      }
+      const ok = await confirmDialog({ title: 'Upload roll lists', message: `${check.rolls} roll numbers in ${check.lists} list(s). This replaces the lists of those programmes. Continue?`, confirmLabel: 'Upload' });
+      if (!ok) return;
+      const res = await send(false);
+      toast(`Saved ${res.rolls} roll numbers in ${res.lists} list(s)`);
+      await renderRolls();
+    } catch (err) {
+      if (err instanceof ApiError && err.rows && err.rows.length) {
+        result.appendChild(el('div', { class: 'table-scroll', style: 'max-height:14rem;overflow-y:auto;' }, el('table', { class: 'table table-sm mb-2' }, [
+          el('thead', { class: 'table-danger' }, el('tr', {}, ['Row', 'Field', 'Message'].map((h) => el('th', {}, h)))),
+          el('tbody', {}, err.rows.map((r) => el('tr', {}, [el('td', {}, String(r.row ?? '')), el('td', {}, r.field || ''), el('td', {}, r.message)]))),
+        ])));
+      }
+      toast(errorMessage(err, 'Could not upload the roll lists'), 'error');
+    }
+  });
+}
+
 async function load() {
   if (!cycleId) return;
   history.replaceState(null, '', '/duties' + buildQuery({ cycle_id: cycleId }));
@@ -1679,7 +1836,9 @@ async function load() {
   remPicked = null;
   renderRemuneration();
   renderTabBadges();
+  renderSeatPlan();
   await renderSeatingTab();
+  await renderRolls();
 }
 
 async function init() {
