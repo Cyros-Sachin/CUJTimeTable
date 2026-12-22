@@ -33,6 +33,7 @@ class RoomService
         'is_active' => ['bool'],
         'sort_order' => ['int', 'min:0', 'max:100000'],
         'layout' => ['string', 'max:500'],
+        'seat_mask' => ['string', 'max:20000'],
     ];
     public const TEMPLATE_HEADERS = ['Centre', 'Floor', 'Room / Class', 'Rows Layout', 'Desks', 'Seats per Desk', 'Seating Capacity', 'Notes'];
     public const MAX_LAYOUT_ROWS = 40;
@@ -61,6 +62,12 @@ class RoomService
         $r['rows'] = $r['layout'] !== null ? (self::parseLayout($r['layout']) ?: null) : null;
         // Seats in the room (from the rows); capacity may be lower: the students the room is to take.
         $r['seats'] = $r['rows'] ? self::layoutSeats($r['rows']) : $r['capacity'];
+        // Seats picked by hand (migration 024): per row, per desk, the seat positions in use.
+        $r['seat_mask'] = isset($r['seat_mask']) && $r['seat_mask'] !== '' && $r['rows'] ? $r['seat_mask'] : null;
+        $r['picked'] = $r['seat_mask'] !== null ? (self::parseSeatMask($r['seat_mask'], $r['rows']) ?: null) : null;
+        if ($r['picked'] === null) {
+            $r['seat_mask'] = null;
+        }
         $r['label'] = self::label($r['centre'], $r['name']);
         $r['paper_limit'] = self::paperLimit($r);
         return $r;
@@ -178,44 +185,65 @@ class RoomService
     }
 
     /**
-     * Which seats of each desk may be used when the room is to take only $cap students (fewer than
-     * its seats). First one seat on every desk. Then, while students are left, the next seat of a desk
-     * (in seatOrder()) is chosen: seats that still leave an empty seat beside every student first
-     * (e.g. seat C of a 3-seat desk: A _ C), then desks with the fewest students, then front row first,
-     * desk by desk. So 24 students in 6x2 + 6x3 + 6x2 (42 seats) sit one per desk, with the 3-seat
-     * desks taking two (A _ C): nobody sits right next to another student.
+     * Which seats to use when the room is to take only $cap students (fewer than its seats). The rows
+     * stand side by side, so desk d of every row forms one line across the room, and the last seat
+     * of a row's desk sits next to the first seat of the same desk in the row beside it. First one
+     * seat on every desk; each further student goes where it makes the fewest pairs of students
+     * sitting next to each other (then the desk with the fewest students, front row first). In each
+     * line the seats are then placed to keep as many gaps as possible, ends of a desk preferred.
+     * 24 in 6x2 + 6x3 + 6x2 (42 seats): every line is A_ | A_C | _B, so nobody sits next to anyone.
      *
      * @param list<array{0:int,1:int}> $rows
      * @return list<list<list<int>>> per row, per desk: the seat positions in use (sorted)
      */
     public static function seatMask(array $rows, int $cap): array
     {
+        static $memo = [];
+        $memoKey = self::formatLayout($rows) . '|' . $cap;
+        if (isset($memo[$memoKey])) {
+            return $memo[$memoKey];
+        }
         $left = max(0, $cap);
         $count = [];
-        $orders = [];
-        foreach ($rows as $ri => [$desks, $seats]) {
-            $orders[$ri] = self::seatOrder($seats);
-            $count[$ri] = array_fill(0, $desks, 0);
-            for ($d = 0; $d < $desks && $left > 0; $d++) {
-                $count[$ri][$d] = 1;
-                $left--;
+        foreach ($rows as $ri => [$desks]) {
+            $count[$ri] = [];
+            for ($d = 0; $d < $desks; $d++) {
+                $count[$ri][$d] = $left > 0 ? 1 : 0;
+                $left -= $count[$ri][$d];
             }
+        }
+        $maxDesks = $rows ? max(array_column($rows, 0)) : 0;
+        $lineRows = [];     // desk depth => row indexes that have a desk there
+        for ($d = 0; $d < $maxDesks; $d++) {
+            foreach ($rows as $ri => [$desks]) {
+                if ($d < $desks) {
+                    $lineRows[$d][] = $ri;
+                }
+            }
+        }
+        $line = function (int $d) use ($rows, &$count, $lineRows): array {
+            return self::lineBest(array_map(fn ($ri) => [$rows[$ri][1], $count[$ri][$d]], $lineRows[$d]));
+        };
+        $cost = [];
+        for ($d = 0; $d < $maxDesks; $d++) {
+            $cost[$d] = $line($d)[0];
         }
         while ($left > 0) {
             $best = null;
             $bestKey = null;
-            foreach ($rows as $ri => [$desks, $seats]) {
-                foreach ($count[$ri] as $d => $n) {
-                    if ($n >= $seats) {
+            for ($d = 0; $d < $maxDesks; $d++) {
+                foreach ($lineRows[$d] as $ri) {
+                    $n = $count[$ri][$d];
+                    if ($n >= $rows[$ri][1]) {
                         continue;
                     }
-                    $taken = array_slice($orders[$ri], 0, $n);
-                    $next = $orders[$ri][$n];
-                    $gap = min(array_map(fn ($o) => abs($o - $next), $taken)) >= 2;
-                    $key = [$gap ? 0 : 1, $n, $ri, $d];
+                    $count[$ri][$d]++;
+                    $c = $line($d)[0];
+                    $count[$ri][$d]--;
+                    $key = [$c - $cost[$d], $n, $ri, $d];
                     if ($bestKey === null || $key < $bestKey) {
                         $bestKey = $key;
-                        $best = [$ri, $d];
+                        $best = [$ri, $d, $c];
                     }
                 }
             }
@@ -223,17 +251,127 @@ class RoomService
                 break;
             }
             $count[$best[0]][$best[1]]++;
+            $cost[$best[1]] = $best[2];
             $left--;
         }
         $mask = [];
+        foreach ($rows as $ri => [$desks]) {
+            $mask[$ri] = array_fill(0, $desks, []);
+        }
+        for ($d = 0; $d < $maxDesks; $d++) {
+            foreach ($line($d)[1] as $i => $picks) {
+                $mask[$lineRows[$d][$i]][$d] = $picks;
+            }
+        }
+        return $memo[$memoKey] = $mask;
+    }
+
+    /**
+     * Best seats for one line across the room: $desks = [[seats, students], ...] left to right.
+     * Cost = 10000 per pair of neighbouring students (inside a desk or across two rows) plus each
+     * seat's rank in seatOrder() (ends first). Returns [cost, [picked positions per desk]].
+     */
+    private static function lineBest(array $desks): array
+    {
+        $states = [0 => [0, []]];   // last seat of the previous desk used? => [cost, picks]
+        foreach ($desks as [$seats, $n]) {
+            $rank = array_flip(self::seatOrder($seats));
+            $next = [];
+            foreach ([0, 1] as $st) {
+                if (!isset($states[$st])) {
+                    continue;
+                }
+                foreach (self::combos($seats, $n) as $sub) {
+                    $adj = ($st && $n > 0 && $sub[0] === 0) ? 1 : 0;
+                    $pref = 0;
+                    foreach ($sub as $i => $p) {
+                        $pref += $rank[$p];
+                        if ($i > 0 && $sub[$i - 1] === $p - 1) {
+                            $adj++;
+                        }
+                    }
+                    $c = $states[$st][0] + $adj * 10000 + $pref;
+                    $ns = $n > 0 && $sub[$n - 1] === $seats - 1 ? 1 : 0;
+                    if (!isset($next[$ns]) || $c < $next[$ns][0]) {
+                        $next[$ns] = [$c, array_merge($states[$st][1], [$sub])];
+                    }
+                }
+            }
+            $states = $next;
+        }
+        $best = null;
+        foreach ([0, 1] as $st) {
+            if (isset($states[$st]) && ($best === null || $states[$st][0] < $best[0])) {
+                $best = $states[$st];
+            }
+        }
+        return $best ?? [0, []];
+    }
+
+    /** All ways to pick $k of the positions 0..$n-1, in order ([0,1], [0,2], [1,2], ...). */
+    private static function combos(int $n, int $k, int $from = 0): array
+    {
+        if ($k === 0) {
+            return [[]];
+        }
+        $out = [];
+        for ($i = $from; $i <= $n - $k; $i++) {
+            foreach (self::combos($n, $k - 1, $i + 1) as $rest) {
+                $out[] = array_merge([$i], $rest);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Seats picked by hand: rows separated by "|", desks by ",", one "1" (used) or "0" (empty) per
+     * seat. Returns per row, per desk the positions in use, or false when it does not fit the rows.
+     *
+     * @param list<array{0:int,1:int}> $rows
+     * @return list<list<list<int>>>|false
+     */
+    public static function parseSeatMask(string $text, array $rows): array|false
+    {
+        $parts = explode('|', trim($text));
+        if (count($parts) !== count($rows)) {
+            return false;
+        }
+        $mask = [];
         foreach ($rows as $ri => [$desks, $seats]) {
-            foreach ($count[$ri] as $d => $n) {
-                $use = array_slice($orders[$ri], 0, $n);
-                sort($use);
-                $mask[$ri][$d] = $use;
+            $deskParts = explode(',', $parts[$ri]);
+            if (count($deskParts) !== $desks) {
+                return false;
+            }
+            foreach ($deskParts as $d => $bits) {
+                $bits = trim($bits);
+                if (strlen($bits) !== $seats || !preg_match('/^[01]+$/', $bits)) {
+                    return false;
+                }
+                $mask[$ri][$d] = array_keys(array_filter(str_split($bits), fn ($b) => $b === '1'));
             }
         }
         return $mask;
+    }
+
+    /** The stored form of a seat mask (see parseSeatMask()). */
+    public static function formatSeatMask(array $mask, array $rows): string
+    {
+        $out = [];
+        foreach ($rows as $ri => [$desks, $seats]) {
+            $ds = [];
+            for ($d = 0; $d < $desks; $d++) {
+                $on = array_flip($mask[$ri][$d] ?? []);
+                $ds[] = implode('', array_map(fn ($s) => isset($on[$s]) ? '1' : '0', range(0, $seats - 1)));
+            }
+            $out[] = implode(',', $ds);
+        }
+        return implode('|', $out);
+    }
+
+    /** Seats in use in a seat mask. */
+    public static function maskSeats(array $mask): int
+    {
+        return array_sum(array_map(fn ($row) => array_sum(array_map('count', $row)), $mask));
     }
 
     /**
@@ -306,6 +444,30 @@ class RoomService
                 }
             }
         }
+        if (array_key_exists('seat_mask', $data)) {
+            $text = trim((string) ($data['seat_mask'] ?? ''));
+            if ($text === '') {
+                $data['seat_mask'] = null;
+            } else {
+                $rowsFor = array_key_exists('layout', $data) ? ($data['layout'] !== null ? self::parseLayout($data['layout']) : null) : ($existing['rows'] ?? null);
+                if (!$rowsFor) {
+                    throw new HttpException(422, 'VALIDATION', 'Validation failed', ['seat_mask' => 'Seats can be picked only in a room with desk rows']);
+                }
+                $mask = self::parseSeatMask($text, $rowsFor);
+                if ($mask === false) {
+                    throw new HttpException(422, 'VALIDATION', 'Validation failed', ['seat_mask' => 'The seats picked do not match the rows: pick them again']);
+                }
+                $used = self::maskSeats($mask);
+                if ($used < 1) {
+                    throw new HttpException(422, 'VALIDATION', 'Validation failed', ['seat_mask' => 'Pick at least one seat to use']);
+                }
+                $data['seat_mask'] = self::formatSeatMask($mask, $rowsFor);
+                $data['capacity'] = $used;
+            }
+        } elseif (array_key_exists('layout', $data)) {
+            // New rows: seats picked for the old rows no longer fit.
+            $data['seat_mask'] = null;
+        }
         $merged = $data + ($existing ?? []);
         foreach (['centre', 'name'] as $f) {
             if (array_key_exists($f, $data)) {
@@ -353,8 +515,8 @@ class RoomService
             }
         }
         self::assertUnique($data['centre'], $data['name'], null);
-        $data += ['floor' => null, 'seats_per_desk' => null, 'notes' => null, 'is_active' => 1, 'sort_order' => self::nextSortOrder(), 'layout' => null];
-        $cols = ['centre', 'floor', 'name', 'desks', 'seats_per_desk', 'capacity', 'layout', 'notes', 'is_active', 'sort_order'];
+        $data += ['floor' => null, 'seats_per_desk' => null, 'notes' => null, 'is_active' => 1, 'sort_order' => self::nextSortOrder(), 'layout' => null, 'seat_mask' => null];
+        $cols = ['centre', 'floor', 'name', 'desks', 'seats_per_desk', 'capacity', 'layout', 'seat_mask', 'notes', 'is_active', 'sort_order'];
         $row = array_intersect_key($data, array_flip($cols));
         Db::conn()->prepare('INSERT INTO exam_rooms (' . implode(', ', array_keys($row)) . ') VALUES (:' . implode(', :', array_keys($row)) . ')')->execute($row);
         return (int) Db::conn()->lastInsertId();
@@ -680,7 +842,7 @@ class RoomService
             $ins = $pdo->prepare('INSERT INTO exam_rooms (centre, floor, name, desks, seats_per_desk, capacity, layout, notes, sort_order)
                 VALUES (:centre, :floor, :name, :desks, :per, :capacity, :layout, :notes, :sort)');
             // A file without a layout for a room keeps the layout already saved (when the totals still match).
-            $upd = $pdo->prepare('UPDATE exam_rooms SET floor = :floor, desks = :desks, seats_per_desk = :per, capacity = :capacity, layout = :layout, notes = COALESCE(:notes, notes) WHERE id = :id');
+            $upd = $pdo->prepare('UPDATE exam_rooms SET floor = :floor, desks = :desks, seats_per_desk = :per, capacity = :capacity, layout = :layout, seat_mask = :mask, notes = COALESCE(:notes, notes) WHERE id = :id');
             foreach ($order as $k) {
                 $room = $rooms[$k];
                 $vals = ['floor' => $room['floor'], 'desks' => $room['desks'], 'per' => $room['seats_per_desk'], 'capacity' => $room['capacity'], 'layout' => $room['layout'], 'notes' => $room['notes']];
@@ -692,10 +854,17 @@ class RoomService
                         $vals['per'] = $e['seats_per_desk'] !== null ? (int) $e['seats_per_desk'] : null;
                         $room['seats_per_desk'] = $vals['per'];
                     }
+                    // Seats picked by hand stay while the rows stay the same (they set the capacity).
+                    $eMask = isset($e['seat_mask']) && $e['seat_mask'] !== '' ? $e['seat_mask'] : null;
+                    $vals['mask'] = $eMask !== null && $vals['layout'] === $eLayout ? $eMask : null;
+                    if ($vals['mask'] !== null) {
+                        $vals['capacity'] = (int) $e['capacity'];
+                        $room['capacity'] = $vals['capacity'];
+                    }
                     $changed = $e['floor'] !== $room['floor'] || (int) $e['desks'] !== $room['desks'] || (int) $e['capacity'] !== $room['capacity']
                         || ($e['seats_per_desk'] !== null ? (int) $e['seats_per_desk'] : null) !== $room['seats_per_desk']
                         || ($room['notes'] !== null && $room['notes'] !== $e['notes'])
-                        || $vals['layout'] !== $eLayout;
+                        || $vals['layout'] !== $eLayout || $vals['mask'] !== $eMask;
                     if (!$changed) {
                         $same++;
                         continue;
@@ -707,6 +876,7 @@ class RoomService
                 } else {
                     $inserted++;
                     $sort += 10;
+                    unset($vals['mask']);
                     if (!$dryRun) {
                         $ins->execute($vals + ['centre' => $room['centre'], 'name' => $room['name'], 'sort' => $sort]);
                     }
@@ -906,8 +1076,8 @@ class RoomService
             $rowsOut = [];
             $roomRows = self::seatRows($room);
             // A room to take fewer students than its seats uses only some seats of each desk.
-            $mask = !empty($room['rows']) && (int) $room['capacity'] < self::layoutSeats($roomRows)
-                ? self::seatMask($roomRows, (int) $room['capacity']) : null;
+            $mask = !empty($room['picked']) ? $room['picked']
+                : (!empty($room['rows']) && (int) $room['capacity'] < self::layoutSeats($roomRows) ? self::seatMask($roomRows, (int) $room['capacity']) : null);
             foreach ($roomRows as $ri => [$desks, $seats]) {
                 $cols = array_fill(0, $seats, array_fill(0, $desks, null));
                 for ($d = 0; $d < $desks; $d++) {

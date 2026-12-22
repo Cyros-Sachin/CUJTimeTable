@@ -146,8 +146,11 @@ Exam Cell only.
   desks x seats per row). The room editor builds them row by row with a picture of the room; desks, seats per
   desk and capacity come from the rows. Rooms without rows are treated as one block of their totals.
   *Students to seat* (Excel: *Seating Capacity* lower than the rows' seats) seats fewer students than the
-  room has seats, e.g. 24 of 42: one seat on every desk first, then seats that still leave an empty seat
-  beside every student (the far end of a 3-seat desk: A _ C), then the rest desk by desk from the front row.
+  room has seats, e.g. 24 of 42: one seat on every desk first, then seats placed so that as few students
+  as possible sit next to each other. The rows stand side by side, so the last seat of a desk counts as next
+  to the first seat of the same desk in the next row (24 in 6x2 + 6x3 + 6x2: A_ | A_C | _B, nobody adjacent).
+  Clicking seats in the room picture picks them by hand instead (stored in `seat_mask`, migration 024;
+  capacity = the seats picked; cleared when the rows change; *Back to automatic* undoes it).
 - **Invigilation Duties > Seating** tab, per exam cycle: tick the rooms to use (by centre or one by one) and
   save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
   Rules: rooms are filled desk by desk along their rows; each seat position (seat A, seat B, ...) keeps

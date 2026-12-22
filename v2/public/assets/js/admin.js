@@ -919,30 +919,94 @@ function seatOrder(s) {
   return o;
 }
 
+function combos(n, k, from = 0) {
+  if (k === 0) return [[]];
+  const out = [];
+  for (let i = from; i <= n - k; i++) for (const rest of combos(n, k - 1, i + 1)) out.push([i, ...rest]);
+  return out;
+}
+
+/** Best seats for one line across the room (desks = [[seats, students], ...]); as RoomService::lineBest. */
+function lineBest(desks) {
+  let states = [[0, []], null];
+  for (const [seats, n] of desks) {
+    const rank = {};
+    seatOrder(seats).forEach((p, i) => { rank[p] = i; });
+    const next = [null, null];
+    for (const st of [0, 1]) {
+      if (!states[st]) continue;
+      for (const sub of combos(seats, n)) {
+        let adj = st && n > 0 && sub[0] === 0 ? 1 : 0;
+        let pref = 0;
+        sub.forEach((p, i) => { pref += rank[p]; if (i > 0 && sub[i - 1] === p - 1) adj++; });
+        const c = states[st][0] + adj * 10000 + pref;
+        const ns = n > 0 && sub[n - 1] === seats - 1 ? 1 : 0;
+        if (!next[ns] || c < next[ns][0]) next[ns] = [c, [...states[st][1], sub]];
+      }
+    }
+    states = next;
+  }
+  let best = null;
+  for (const st of [0, 1]) if (states[st] && (!best || states[st][0] < best[0])) best = states[st];
+  return best || [0, []];
+}
+
 /**
- * Seats used on each desk when a room is to take only `cap` students (same rule as
- * RoomService::seatMask): one per desk first, then seats that keep an empty seat beside every
- * student, then desks with the fewest students, front row first.
+ * Seats used when a room is to take only `cap` students (same rule as RoomService::seatMask): the
+ * rows stand side by side, so the last seat of a desk is next to the first seat of the same desk in
+ * the next row. One seat per desk first, then each student where the fewest neighbours meet.
  */
 function seatMask(rows, cap) {
   let left = Math.max(0, cap);
-  const orders = rows.map((r) => seatOrder(r.s));
   const count = rows.map((r) => Array.from({ length: r.d }, () => (left > 0 ? (left--, 1) : 0)));
+  const maxDesks = Math.max(0, ...rows.map((r) => r.d));
+  const lineRows = Array.from({ length: maxDesks }, (_, d) => rows.map((r, ri) => (d < r.d ? ri : -1)).filter((ri) => ri >= 0));
+  const line = (d) => lineBest(lineRows[d].map((ri) => [rows[ri].s, count[ri][d]]));
+  const cost = lineRows.map((_, d) => line(d)[0]);
   const less = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] < b[i]; } return false; };
   while (left > 0) {
     let best = null; let bestKey = null;
-    rows.forEach((r, ri) => count[ri].forEach((n, d) => {
-      if (n >= r.s) return;
-      const next = orders[ri][n];
-      const gap = Math.min(...orders[ri].slice(0, n).map((x) => Math.abs(x - next))) >= 2;
-      const key = [gap ? 0 : 1, n, ri, d];
-      if (!bestKey || less(key, bestKey)) { bestKey = key; best = [ri, d]; }
-    }));
+    for (let d = 0; d < maxDesks; d++) {
+      for (const ri of lineRows[d]) {
+        const n = count[ri][d];
+        if (n >= rows[ri].s) continue;
+        count[ri][d]++;
+        const c = line(d)[0];
+        count[ri][d]--;
+        const key = [c - cost[d], n, ri, d];
+        if (!bestKey || less(key, bestKey)) { bestKey = key; best = [ri, d, c]; }
+      }
+    }
     if (!best) break;
     count[best[0]][best[1]]++;
+    cost[best[1]] = best[2];
     left--;
   }
-  return rows.map((r, ri) => count[ri].map((n) => new Set(orders[ri].slice(0, n))));
+  const mask = rows.map((r) => Array.from({ length: r.d }, () => new Set()));
+  for (let d = 0; d < maxDesks; d++) line(d)[1].forEach((picks, i) => { mask[lineRows[d][i]][d] = new Set(picks); });
+  return mask;
+}
+
+/** "10,10|101,101" -> per row, per desk a Set of used seats (null when it does not fit the rows). */
+function parseSeatMask(text, rows) {
+  const parts = String(text || '').split('|');
+  if (parts.length !== rows.length) return null;
+  const out = [];
+  for (let ri = 0; ri < rows.length; ri++) {
+    const desks = parts[ri].split(',');
+    if (desks.length !== rows[ri].d) return null;
+    const row = [];
+    for (const bits of desks) {
+      if (bits.length !== rows[ri].s || !/^[01]+$/.test(bits)) return null;
+      row.push(new Set([...bits].map((b, i) => (b === '1' ? i : -1)).filter((i) => i >= 0)));
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function formatSeatMask(mask, rows) {
+  return rows.map((r, ri) => Array.from({ length: r.d }, (_, d) => Array.from({ length: r.s }, (__, s) => (mask[ri][d].has(s) ? '1' : '0')).join('')).join(',')).join('|');
 }
 
 /**
@@ -954,6 +1018,11 @@ function openRoomModal(item, onSaved) {
   const MAX_ROWS = 40;
   let mode = item && !item.rows && item.id ? 'totals' : 'rows';
   let rows = item && item.rows ? item.rows.map(([d, s]) => ({ d, s })) : [];
+  // Seats picked by hand in the room picture (per row, per desk a Set of used seats), or null = automatic.
+  let custom = item && item.seat_mask && rows.length ? parseSeatMask(item.seat_mask, rows) : null;
+  let customNote = '';
+  const shapeKey = () => rows.map((r) => `${r.d}x${r.s}`).join(',');
+  let customShape = custom ? shapeKey() : '';
 
   const input = (attrs) => el('input', { class: 'form-control form-control-sm', ...attrs });
   const field = (label, control, hint) => el('div', {}, [el('label', { class: 'form-label small mb-1' }, label), control, hint ? el('div', { class: 'form-text' }, hint) : '']);
@@ -974,6 +1043,7 @@ function openRoomModal(item, onSaved) {
   const rowsTable = el('div');
   const preview = el('div', { class: 'border rounded p-2 bg-body-tertiary', style: 'overflow-x:auto;' });
   const totalsLine = el('div', { class: 'small fw-semibold mt-2' });
+  const customBar = el('div', { class: 'small' });
   const rowsPane = el('div');
   const totalsPane = el('div', { class: 'row g-2' }, [
     el('div', { class: 'col-4' }, field('Desks', f.desks)),
@@ -1037,23 +1107,54 @@ function openRoomModal(item, onSaved) {
     const maxDesks = Math.max(...valid.map((r) => r.d));
     const desks = valid.reduce((n, r) => n + r.d, 0);
     const seats = valid.reduce((n, r) => n + r.d * r.s, 0);
+    const shape = rows.map((r) => ({ d: Math.max(0, r.d), s: r.s }));
+    if (custom && customShape !== shapeKey()) {
+      // The rows changed: the seats picked for the old rows no longer fit.
+      custom = null;
+      customNote = 'The rows changed, so the seats picked by hand were reset.';
+    }
     const limit = parseInt(f.limit.value, 10) || 0;
-    const limited = limit > 0 && limit < seats;
-    const mask = limited ? seatMask(rows.map((r) => ({ d: Math.max(0, r.d), s: r.s })), limit) : null;
-    const box = 'display:inline-block;width:14px;height:10px;border:1px solid #6b7280;margin:0 1px;';
-    const seatBox = (ri, d, s) => el('span', { style: box + (mask ? (mask[ri][d].has(s) ? 'background:#93b4e8;' : 'background:#fff;border-style:dashed;border-color:#c4c9d1;') : 'background:#fff;') });
+    const limited = !custom && limit > 0 && limit < seats;
+    const mask = custom || (limited ? seatMask(shape, limit) : null);
+    const used = custom ? custom.reduce((n, row) => n + row.reduce((m, set) => m + set.size, 0), 0) : 0;
+    f.limit.disabled = !!custom;
+    if (custom) f.limit.value = String(used);
+    customBar.innerHTML = '';
+    if (custom) {
+      customBar.append(el('span', { class: 'badge text-bg-primary' }, 'Seats picked by hand'), ' ',
+        el('button', { type: 'button', class: 'btn btn-sm btn-link p-0', onclick: () => { custom = null; f.limit.value = ''; customNote = ''; renderPreview(); } }, 'Back to automatic'));
+    } else if (customNote) {
+      customBar.append(el('span', { class: 'text-warning-emphasis' }, customNote));
+    }
+    const box = 'display:inline-block;width:14px;height:10px;border:1px solid #6b7280;margin:0 1px;cursor:pointer;';
+    const toggleSeat = (ri, d, s) => {
+      if (!custom) customShape = shapeKey();
+      if (!custom) custom = shape.map((r, i) => Array.from({ length: r.d }, (_, k) => new Set(mask ? mask[i][k] : Array.from({ length: r.s }, (__, x) => x))));
+      const set = custom[ri][d];
+      if (set.has(s)) set.delete(s); else set.add(s);
+      customNote = '';
+      renderPreview();
+    };
+    const seatBox = (ri, d, s) => {
+      const on = !mask || mask[ri][d].has(s);
+      return el('span', {
+        style: box + (mask ? (on ? 'background:#93b4e8;' : 'background:#fff;border-style:dashed;border-color:#c4c9d1;') : 'background:#fff;'),
+        title: `ROW ${ri + 1}, desk ${d + 1}, seat ${String.fromCharCode(65 + s)}: click to ${on ? 'keep it empty' : 'use it'}`,
+        onclick: () => toggleSeat(ri, d, s),
+      });
+    };
     preview.appendChild(el('div', { class: 'small text-center text-muted mb-1' }, '▲ Front (board / invigilator) ▲'));
     preview.appendChild(el('div', { class: 'd-flex gap-3 align-items-start', style: 'min-width:max-content;' }, rows.map((r, i) => el('div', { class: 'text-center' }, [
       el('div', { class: 'small fw-semibold' }, `ROW ${i + 1}`),
       el('div', { class: 'small text-muted mb-1' }, `${r.d} × ${r.s}`),
       ...Array.from({ length: Math.min(Math.max(0, r.d), maxDesks) }, (_, d) => el('div', { style: 'margin-bottom:2px;line-height:0;' }, Array.from({ length: r.s }, (__, s) => seatBox(i, d, s)))),
     ]))));
-    if (mask) preview.appendChild(el('div', { class: 'small text-muted mt-1' }, 'Blue = seat used, dashed = kept empty.'));
-    const taking = limited ? limit : seats;
+    preview.appendChild(el('div', { class: 'small text-muted mt-1' }, (mask ? 'Blue = seat used, dashed = kept empty. ' : '') + 'Click a seat to keep it empty or use it.'));
+    const taking = custom ? used : limited ? limit : seats;
     totalsLine.textContent = `${rows.length} row(s) · ${desks} desks · ${seats} seats`
-      + (limited ? ` · seats ${limit} students` : '')
+      + (custom ? ` · seats ${used} students (picked by hand)` : limited ? ` · seats ${limit} students` : '')
       + ` · at most ${Math.min(desks, taking)} students of one paper (one per desk)`;
-    const over = limit > seats;
+    const over = !custom && limit > seats;
     totalsLine.classList.toggle('text-danger', seats > 1000 || desks > 1000 || over);
     if (over) totalsLine.textContent += ` · students to seat is more than the ${seats} seats`;
   }
@@ -1067,9 +1168,9 @@ function openRoomModal(item, onSaved) {
     el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-2' }, [
       el('label', { class: 'small fw-semibold mb-0' }, 'Students to seat'),
       f.limit,
-      el('span', { class: 'form-text mt-0' }, 'Blank = every seat. Lower to seat fewer (e.g. 24 of 42): one per desk first, then seats that keep a gap beside each student (A _ C on 3-seat desks), then the rest from the front row.'),
+      el('span', { class: 'form-text mt-0' }, 'Blank = every seat. Lower to seat fewer (e.g. 24 of 42): one per desk first, keeping an empty seat beside every student where possible, also across neighbouring rows. Or click seats in the picture to choose them yourself.'),
     ]),
-    el('div', { class: 'small fw-semibold mb-1' }, 'Room picture'),
+    el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-1' }, [el('div', { class: 'small fw-semibold' }, 'Room picture'), customBar]),
     preview,
     totalsLine,
   );
@@ -1113,9 +1214,18 @@ function openRoomModal(item, onSaved) {
       const valid = rows.filter((r) => r.d > 0);
       if (!valid.length) { errorBox.appendChild(el('div', { class: 'alert alert-danger py-2 small' }, 'Add at least one row of desks, or choose "Totals only".')); return; }
       body.layout = valid.map((r) => `${r.d}x${r.s}`).join(',');
-      if (f.limit.value.trim() !== '') body.capacity = num(f.limit.value);
+      if (custom) {
+        const used = custom.reduce((n, row) => n + row.reduce((m, set) => m + set.size, 0), 0);
+        if (valid.length !== rows.length) { errorBox.appendChild(el('div', { class: 'alert alert-danger py-2 small' }, 'Remove the rows with no desks first.')); return; }
+        if (!used) { errorBox.appendChild(el('div', { class: 'alert alert-danger py-2 small' }, 'Pick at least one seat to use, or click "Back to automatic".')); return; }
+        body.seat_mask = formatSeatMask(custom, valid);
+      } else {
+        body.seat_mask = '';
+        if (f.limit.value.trim() !== '') body.capacity = num(f.limit.value);
+      }
     } else {
       body.layout = '';
+      body.seat_mask = '';
       body.desks = num(f.desks.value);
       body.seats_per_desk = num(f.seats_per_desk.value);
       body.capacity = num(f.capacity.value);
@@ -1196,7 +1306,7 @@ async function renderRooms() {
         el('td', { class: 'small text-nowrap' }, r.rows ? [el('div', {}, `${r.rows.length} rows`), el('div', { class: 'text-muted' }, compactRows(r.rows))] : el('span', { class: 'text-muted' }, 'totals only')),
         el('td', {}, String(r.desks)),
         el('td', {}, r.seats_per_desk ? String(r.seats_per_desk) : 'mixed'),
-        el('td', { class: 'fw-semibold text-nowrap' }, r.capacity < r.seats ? [String(r.capacity), el('div', { class: 'small text-muted fw-normal' }, `of ${r.seats} seats`)] : String(r.capacity)),
+        el('td', { class: 'fw-semibold text-nowrap' }, r.capacity < r.seats || r.seat_mask ? [String(r.capacity), el('div', { class: 'small text-muted fw-normal' }, `of ${r.seats} seats${r.seat_mask ? ', picked by hand' : ''}`)] : String(r.capacity)),
         el('td', {}, String(r.paper_limit)),
         el('td', {}, r.is_active ? el('span', { class: 'chip chip-open' }, 'Active') : el('span', { class: 'chip chip-neutral' }, 'Inactive')),
         el('td', { class: 'text-end text-nowrap' }, [

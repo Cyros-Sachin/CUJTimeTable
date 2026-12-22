@@ -64,7 +64,7 @@ class RoomController
         $body = $request->all();
         $data = Validator::validate($body, RoomService::RULES);
         // Optional text fields sent as '' mean "clear it" (the validator drops empty values).
-        foreach (['floor', 'notes', 'seats_per_desk', 'layout'] as $f) {
+        foreach (['floor', 'notes', 'seats_per_desk', 'layout', 'seat_mask'] as $f) {
             if (array_key_exists($f, $body) && ($body[$f] === '' || $body[$f] === null)) {
                 $data[$f] = null;
             }
