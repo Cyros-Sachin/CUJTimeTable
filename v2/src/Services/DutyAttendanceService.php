@@ -142,13 +142,13 @@ class DutyAttendanceService
             $sheet->getColumnDimensionByColumn($i + 1)->setWidth($widths[$i]);
         }
         $sheet->getStyle('A1:X1')->applyFromArray([
-            'font' => ['bold' => true, 'color' => ['argb' => 'FFFFFFFF']],
-            'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['argb' => 'FF1E3A8A']],
+            'font' => ['bold' => true, 'color' => ['argb' => 'FF000000']],
+            'fill' => ['fillType' => Fill::FILL_SOLID, 'startColor' => ['argb' => 'FFDCE5F5']],
             'alignment' => ['horizontal' => Alignment::HORIZONTAL_CENTER, 'vertical' => Alignment::VERTICAL_CENTER, 'wrapText' => true],
         ]);
-        // Hand-filled columns in a lighter blue.
+        // Hand-filled columns in an even lighter blue.
         foreach (['L1:M1', 'Q1:X1'] as $range) {
-            $sheet->getStyle($range)->getFill()->getStartColor()->setARGB('FF3B5BAB');
+            $sheet->getStyle($range)->getFill()->getStartColor()->setARGB('FFEEF2FA');
         }
         $sheet->getRowDimension(1)->setRowHeight(32);
         $sheet->freezePane('A2');

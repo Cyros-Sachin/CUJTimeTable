@@ -45,8 +45,8 @@ $courses = static fn (array $lines): string => implode('', array_map(static fn (
   table.sess .big { font-weight: bold; color: #1e3a8a; font-size: 10pt; }
   table.att { width: 100%; border-collapse: collapse; }
   table.att th, table.att td { border: 0.5px solid #6b7280; padding: 4px 4px; vertical-align: middle; }
-  table.att thead th { background: #1e3a8a; color: #fff; font-size: 7pt; line-height: 1.15; text-align: center; border-color: #1e3a8a; padding: 4px 2px; }
-  table.att thead th.fill { background: #3b5bab; }
+  table.att thead th { background: #dce5f5; color: #000; font-size: 7pt; line-height: 1.15; text-align: center; border-color: #6b7280; padding: 4px 2px; }
+  table.att thead th.fill { background: #eef2fa; }
   table.att tbody td { height: 38px; }
   td.c { text-align: center; }
   td.rm { font-weight: bold; font-size: 7.8pt; }
