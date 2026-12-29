@@ -35,7 +35,6 @@ $floor = $floor !== '' && stripos($floor, 'floor') === false ? $floor . ' Floor'
 
 $cols = max(1, (int) $page['columns']);
 $maxDesks = max(1, ...array_map(fn ($r) => (int) $r['desks'], $page['rows']));
-$classes = implode('', array_merge(...array_values($bySem)));
 $chars = 1;
 foreach ($page['rows'] as $row) {
     foreach ($row['cells'] as $col) {
@@ -45,8 +44,12 @@ foreach ($page['rows'] as $row) {
     }
 }
 // Everything must fit one page: desk lines share the height left, text follows the column width.
-$cellH = min(11, (112 - 5 * intdiv(mb_strlen($classes), 130)) / $maxDesks);
-$width = min(273, $cols * 34);
+$width = min(273, max(120, $cols * 34));
+$lines = 0;     // lines of class names in the box on top
+foreach ($bySem as $names) {
+    $lines += (int) ceil((mb_strlen(implode(', ', $names)) + 8) * 2.15 / ($width - 6));
+}
+$cellH = min(11, (117 - 5.5 * $lines) / $maxDesks);
 $colW = $width / $cols;
 $fs = max(5, min(12, $colW / ($chars * 0.21), $cellH * 1.6));
 $nameLen = mb_strlen((string) $page['room_name']);
@@ -59,9 +62,10 @@ $nameLen = mb_strlen((string) $page['room_name']);
   .hindi { font-family: "lohitdevanagari", sans-serif; }
   .title { text-align: center; font-weight: bold; font-size: 14pt; line-height: 1.35; }
   .dates { text-align: center; font-size: 9.5pt; margin-top: 1mm; }
-  table.grid { border-collapse: collapse; margin: 5mm auto 0; width: <?= round($width, 1) ?>mm; }
+  table.top { border-collapse: collapse; margin: 5mm auto 0; width: <?= round($width, 1) ?>mm; }
+  table.top td { border: 0.35mm solid #000; border-bottom: none; background: #d9d9d9; font-size: 11pt; line-height: 1.4; padding: 1.5mm 3mm; text-align: center; }
+  table.grid { border-collapse: collapse; margin: 0 auto; width: <?= round($width, 1) ?>mm; }
   table.grid td, table.grid th { border: 0.35mm solid #000; text-align: center; vertical-align: middle; padding: 0 0.5mm; }
-  table.grid .head { background: #d9d9d9; font-weight: normal; font-size: 11pt; line-height: 1.4; padding: 1.5mm 3mm; }
   table.grid th.row { background: #d9d9d9; font-size: <?= round(min(11, $fs + 1), 1) ?>pt; padding: 0.8mm 0; }
   table.grid td.seat { font-size: <?= round($fs, 1) ?>pt; height: <?= round($cellH, 1) ?>mm; width: <?= round($colW, 1) ?>mm; }
   table.grid td.none { border: none; }
@@ -72,13 +76,16 @@ $nameLen = mb_strlen((string) $page['room_name']);
 </head>
 <body>
   <div class="title">Seating Plan for <?= pdf_text($cycle['title'] . ', ' . $cycle['month_year']) ?><br /><?= e($sub) ?></div>
-  <div class="dates"><?= count($sessions) > 1 ? 'Same seats on: ' : '' ?><?= e($dates) ?></div>
-  <table class="grid">
-    <tr><td class="head" colspan="<?= $cols ?>">
+  <?php if (count($sessions) === 1 || $page['sheets'] > 1): ?><div class="dates"><?= e($dates) ?></div><?php endif; ?>
+  <?php /* A table of its own: long class names must wrap here, not widen the seat columns. */ ?>
+  <table class="top">
+    <tr><td style="width:<?= round($width, 1) ?>mm">
       <?php if ($page['centre'] !== ''): ?><b><?= pdf_text($page['centre']) ?></b><br /><?php endif; ?>
       <b><?= pdf_text(trim($floor . ' ' . $page['room_name'])) ?></b>
       <?php foreach ($bySem as $sem => $names): ?><br /><?php if ($sem): ?><b>Sem <?= (int) $sem ?> :</b> <?php endif; ?><?= pdf_text(implode(', ', $names)) ?><?php endforeach; ?>
     </td></tr>
+  </table>
+  <table class="grid">
     <tr>
       <?php foreach ($page['rows'] as $ri => $row): ?><th class="row" colspan="<?= (int) $row['seats'] ?>">ROW <?= $ri + 1 ?></th><?php endforeach; ?>
     </tr>

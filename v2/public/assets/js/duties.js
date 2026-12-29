@@ -1689,7 +1689,7 @@ function renderSeatPlan() {
   wrap.appendChild(el('h3', { class: 'h6 fw-semibold mb-1' }, 'Seating plan, room-wise with roll numbers'));
   wrap.appendChild(el('p', { class: 'small text-muted mb-2' }, [
     'A notice for each room: the rows of the room with the roll number on every seat, and the room name in large letters. ',
-    'Days on which the room has the same seating share one sheet with all the dates; choose a date for a sheet of that day alone. ',
+    'Days on which the room has the same seating share one sheet; choose a date for a sheet of that day alone. Sheets are in order of centre. ',
     'The detailed version is one page per room per session with papers, roll ranges, an "Absent" column and invigilator signatures. Rolls come from the roll lists (right); ',
     "each programme's list runs on from room to room in order. Without a list the seat shows a serial number.",
   ]));

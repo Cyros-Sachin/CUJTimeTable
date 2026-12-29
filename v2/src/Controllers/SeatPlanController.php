@@ -88,6 +88,7 @@ class SeatPlanController
         $extras = pdf_extras($user, $q);
         $detailed = ($q['style'] ?? '') === 'detailed';
         if ($detailed) {
+            usort($pages, fn ($a, $b) => strnatcasecmp($a['centre'], $b['centre']));     // centre by centre, then date and room
             $pdf = PdfService::renderSeatPlanPdf($overview['cycle'], $pages, $extras);
         } else {
             $pages = SeatPlanService::notices($pages);

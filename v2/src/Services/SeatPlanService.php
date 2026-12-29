@@ -125,7 +125,7 @@ class SeatPlanService
      * One notice per room and seating: the sessions in which a room has the same students on the same seats are put together.
      *
      * @param list<array> $pages pages()
-     * @return list<array> the first page of each, with 'sessions' => list of {s, day}
+     * @return list<array> centre by centre, the first page of each, with 'sessions' => list of {s, day} and 'sheets' => notices of that room
      */
     public static function notices(array $pages): array
     {
@@ -139,7 +139,15 @@ class SeatPlanService
             $out[$key] ??= $p + ['sessions' => []];
             $out[$key]['sessions'][] = ['s' => $p['s'], 'day' => $p['day']];
         }
-        return array_values($out);
+        $sheets = array_count_values(array_column($out, 'room'));
+        foreach ($out as &$p) {
+            $p['sheets'] = $sheets[$p['room']];
+        }
+        unset($p);
+        // Sheets of one room together, rooms in their usual order.
+        $first = array_flip(array_values(array_unique(array_column($out, 'room'))));
+        usort($out, fn ($a, $b) => strnatcasecmp($a['centre'], $b['centre']) ?: $first[$a['room']] <=> $first[$b['room']]);
+        return $out;
     }
 
     /** Seats of the classes in the saved seating, for SeatAllotter::planCycle(): class => [room index in $rooms, row, seat, desk]. */

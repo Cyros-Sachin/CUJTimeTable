@@ -177,7 +177,8 @@ Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` 
   session where it is used, the programme's full list skips those students for its other papers.
 - **Seating plan PDF**: a notice per room (`views/pdf/seat-notice.php`), landscape: title, centre, room,
   classes, ROW blocks with the roll number on every seat, and the room name in large letters. Sessions in
-  which the room has the same students on the same seats share one sheet that lists the dates.
+  which the room has the same students on the same seats share one sheet; dates are printed only on
+  sheets of a single day or when a room has several sheets. Both PDFs are ordered by centre.
 - **Detailed PDF**: one page per room per session, the room drawn as in Admin > Rooms & Capacity
   (ROW blocks, a column per seat, a line per desk, front at the top) with the roll number on every
   seat, a colour + letter per programme, column totals, a table of programmes / papers / roll ranges
