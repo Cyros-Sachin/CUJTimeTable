@@ -1419,7 +1419,7 @@ function renderAutoSeat() {
     el('h3', { class: 'h6 fw-semibold mb-1' }, 'Automatic seating allotment'),
     el('p', { class: 'small text-muted mb-2' }, [
       'Seats every regular session of the date sheet in the ticked rooms, in the room-list order. ',
-      'Students of one paper get at most one seat per desk, so two papers sit side by side; a programme carries on into the next room before a new one starts. ',
+      'Students of one paper get at most one seat per desk (two when a seat is kept empty between them), so two papers sit side by side; a programme carries on into the next room before a new one starts. ',
       'Re-appear sessions are not touched. The result is the normal seating: check or adjust it with the ',
       el('b', {}, 'Seating template'), ' download on the Duty chart tab, then regenerate the rotation to post teachers room-wise.',
     ]),

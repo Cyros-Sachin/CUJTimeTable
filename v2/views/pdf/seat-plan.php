@@ -157,7 +157,7 @@ $progLabel = static fn (array $g): string => $g['program'] !== '' ? $g['program'
   </table>
 
   <?php if ($page['overflow']): ?>
-    <div class="warn"><b>Seated in this room but not on the plan</b> (more students than the room's seats, or more of one paper than its desks):
+    <div class="warn"><b>Seated in this room but not on the plan</b> (more students than the room's seats, or more of one paper than it can keep apart):
       <?php foreach ($page['overflow'] as $o): ?><?= count($groups) > 1 ? '[' . e($groups[$o['g']]['tag']) . '] ' : '' ?><?= e(\App\Services\SeatPlanService::ranges($o['rolls'])) ?>; <?php endforeach; ?></div>
   <?php endif; ?>
   <?php $noList = array_filter($missing, fn ($g) => !$g['has_list']); $short = array_filter($missing, fn ($g) => $g['has_list']); ?>

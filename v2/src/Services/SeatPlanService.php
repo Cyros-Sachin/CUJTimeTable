@@ -145,8 +145,7 @@ class SeatPlanService
         // largest programme first. A paper with no more students than the room's desks then never
         // meets itself on a desk. If that does not fit everyone, the allotment's own desk-by-desk rule.
         $roomRows = RoomService::seatRows($plannerRoom);
-        $mask = !empty($plannerRoom['picked']) ? $plannerRoom['picked']
-            : (!empty($plannerRoom['rows']) && (int) $plannerRoom['capacity'] < $seats ? RoomService::seatMask($roomRows, (int) $plannerRoom['capacity']) : null);
+        $mask = RoomService::roomMask($plannerRoom);
         [$seqMap, $seqLeft] = self::columnFill($roomRows, $mask, $entries);
         $toGroup = [];
         if (!$seqLeft) {
@@ -244,7 +243,7 @@ class SeatPlanService
     /**
      * Fill the seats column by column (seat A of every desk, row after row, then seat B, ...) with the
      * groups largest first. Returns [seat map rows, true when someone was left out or a desk got the
-     * same paper twice] (the caller then uses the desk-by-desk rule instead).
+     * same paper twice without a seat kept empty in between] (the caller then uses the desk-by-desk rule instead).
      */
     private static function columnFill(array $rows, ?array $mask, array $entries): array
     {
@@ -276,10 +275,14 @@ class SeatPlanService
             }
         }
         $bad = $q < count($queue);
-        foreach ($out as $row) {
+        foreach ($out as $ri => $row) {
             for ($d = 0; $d < $row['desks'] && !$bad; $d++) {
                 $papers = [];
-                foreach ($row['cols'] as $col) {
+                foreach ($row['cols'] as $c => $col) {
+                    if ($mask !== null && !in_array($c, $mask[$ri][$d] ?? [], true)) {
+                        $papers = [];   // seat kept empty: the same paper may sit beyond it
+                        continue;
+                    }
                     if ($col[$d] === null) {
                         continue;
                     }

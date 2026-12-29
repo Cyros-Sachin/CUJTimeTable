@@ -155,7 +155,7 @@ Exam Cell only.
   save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
   Rules: rooms are filled desk by desk along their rows; each seat position (seat A, seat B, ...) keeps
   its programme running down the column and into the next row, and a desk never gets two students of
-  the same paper (so 3- and 4-seat desks are filled only as far as different papers allow); rooms are
+  the same paper unless a seat kept empty lies between them, e.g. a 3-seat desk used as A _ C (so 3- and 4-seat desks are filled only as far as different papers allow); rooms are
   filled in order and a programme carries on into the next room before a new one starts; re-appear sessions are not touched. Students that do not fit are
   listed per session. The result is the normal seating (same as uploading the seating Excel), so the
   *Seating template* download shows it for checking / editing, and the rotation posts teachers room-wise.
@@ -176,7 +176,7 @@ Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` 
   seat, a colour + letter per programme, column totals, a table of programmes / papers / roll ranges
   with an *Absent* column, and invigilator signature lines. Choose date, session, centre or room.
   Seat columns are filled one after another (seat A down every row, then B, ...), largest programme
-  first, so a paper never meets itself on a desk; each programme's list runs on from room to room in
+  first, so a paper never meets itself on a desk (except across a seat kept empty); each programme's list runs on from room to room in
   the session's room order. Without a list (or when it runs out) a seat shows a serial number such as
   `MAHIN1-03`. Rooms not in Admin > Rooms & Capacity are drawn one seat per desk, ten desks a row.
   Rooms with more than 9 seat columns print landscape.

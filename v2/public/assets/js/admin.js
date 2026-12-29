@@ -1151,9 +1151,13 @@ function openRoomModal(item, onSaved) {
     ]))));
     preview.appendChild(el('div', { class: 'small text-muted mt-1' }, (mask ? 'Blue = seat used, dashed = kept empty. ' : '') + 'Click a seat to keep it empty or use it.'));
     const taking = custom ? used : limited ? limit : seats;
+    // One student of a paper per block of neighbouring used seats (same rule as RoomService::paperLimit).
+    const paperMax = mask
+      ? mask.reduce((n, row) => n + row.reduce((m, set) => m + [...set].filter((s) => !set.has(s - 1)).length, 0), 0)
+      : Math.min(desks, taking);
     totalsLine.textContent = `${rows.length} row(s) · ${desks} desks · ${seats} seats`
       + (custom ? ` · seats ${used} students (picked by hand)` : limited ? ` · seats ${limit} students` : '')
-      + ` · at most ${Math.min(desks, taking)} students of one paper (one per desk)`;
+      + ` · at most ${paperMax} students of one paper (one per desk${paperMax > Math.min(desks, taking) ? ', two where an empty seat is kept between them' : ''})`;
     const over = !custom && limit > seats;
     totalsLine.classList.toggle('text-danger', seats > 1000 || desks > 1000 || over);
     if (over) totalsLine.textContent += ` · students to seat is more than the ${seats} seats`;
@@ -1266,8 +1270,8 @@ async function renderRooms() {
   root.appendChild(el('div', { class: 'd-flex flex-column gap-3' }, [
     el('p', { class: 'text-muted small mb-0' }, [
       'Examination rooms and their seating capacity. Choose the rooms for each exam cycle and allot the seating automatically on the ',
-      el('a', { href: '/duties' }, 'Invigilation Duties'), ' page. Students of one paper get at most one seat per desk, so ',
-      el('b', {}, 'Desks'), ' is also the most students of one paper a room takes. Rooms are filled in the ', el('b', {}, 'Order'), ' shown (lowest first).',
+      el('a', { href: '/duties' }, 'Invigilation Duties'), ' page. Students of one paper get at most one seat per desk, or two when a seat is kept empty between them; ',
+      el('b', {}, 'Max per paper'), ' is the most students of one paper a room takes. Rooms are filled in the ', el('b', {}, 'Order'), ' shown (lowest first).',
     ]),
     importCard({ resource: 'rooms', label: 'rooms', onImported: refresh }),
     el('div', { class: 'd-flex flex-wrap justify-content-between align-items-center gap-2' }, [el('div', { class: 'd-flex flex-wrap align-items-center gap-3' }, [search, summary]), addBtn]),

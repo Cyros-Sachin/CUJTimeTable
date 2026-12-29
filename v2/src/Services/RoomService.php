@@ -15,9 +15,9 @@ use PhpOffice\PhpSpreadsheet\Style\Fill;
  * Seating capacity inside the app: the master list of examination rooms (Admin > Rooms & Capacity),
  * the rooms chosen for each exam cycle, and the automatic seating allotment that fills them.
  *
- * Allotment rule (as in the Exam Branch's seating plans): students of one paper never take more than
- * one seat per desk, so papers sit side by side ("Row 1 / Row 2") and a room holds at most `desks`
- * students of any one paper. Rooms are filled in the master-list order; a group that has started
+ * Allotment rule (as in the Exam Branch's seating plans): students of one paper never share a desk,
+ * so papers sit side by side ("Row 1 / Row 2"), unless a seat kept empty lies between them (a 3-seat
+ * desk used as A _ C). A room holds at most paperLimit() students of any one paper. Rooms are filled in the master-list order; a group that has started
  * carries on into the next room before a new group is begun, so each programme stays together.
  */
 class RoomService
@@ -82,10 +82,42 @@ class RoomService
         return mb_substr($label, 0, DutyService::ROOM_NAME_MAX);
     }
 
-    /** Most students of one paper the room may take: one per desk (a room of single desks has no extra limit). */
+    /**
+     * Most students of one paper the room may take: one per desk, or one per block of neighbouring
+     * seats where a desk has seats kept empty in between (a 3-seat desk used as A _ C takes two).
+     */
     public static function paperLimit(array $room): int
     {
-        return max(1, min((int) $room['desks'], (int) $room['capacity']));
+        $limit = min((int) $room['desks'], (int) $room['capacity']);
+        // Only a desk of 3 or more seats can have an empty seat between two students.
+        if (!empty($room['rows']) && max(array_column($room['rows'], 1)) >= 3) {
+            $mask = self::roomMask($room);
+            if ($mask !== null) {
+                $limit = 0;
+                foreach ($mask as $row) {
+                    foreach ($row as $used) {
+                        $limit += self::seatBlocks($used);
+                    }
+                }
+            }
+        }
+        return max(1, $limit);
+    }
+
+    /** Seats in use when some are kept empty (picked by hand, or fewer students than seats); null = every seat. */
+    public static function roomMask(array $room): ?array
+    {
+        if (!empty($room['picked'])) {
+            return $room['picked'];
+        }
+        return !empty($room['rows']) && (int) $room['capacity'] < self::layoutSeats($room['rows'])
+            ? self::seatMask($room['rows'], (int) $room['capacity']) : null;
+    }
+
+    /** Blocks of neighbouring used seats on a desk: [0,2] = 2, [0,1] = 1, [] = 0. */
+    private static function seatBlocks(array $used): int
+    {
+        return count(array_filter($used, fn ($s) => !in_array($s - 1, $used, true)));
     }
 
     /**
@@ -1019,7 +1051,8 @@ class RoomService
      * Seat one session, desk by desk. Each date-sheet entry (programme + semester + paper) is a group.
      * Rooms are filled in order; in a room the desk rows are filled front to back, row after row, and
      * every seat position of a desk (seat A, seat B, ...) keeps its group running down the column, as
-     * in the Exam Branch's plans. A desk never gets two students of the same paper. When a seat's group
+     * in the Exam Branch's plans. A desk never gets two students of the same paper, unless
+     * a seat kept empty (seatMask() or picked by hand) lies between them. When a seat's group
      * runs out (or would repeat a paper on the desk), the group already started goes first, then the
      * largest group left.
      *
@@ -1076,13 +1109,17 @@ class RoomService
             $rowsOut = [];
             $roomRows = self::seatRows($room);
             // A room to take fewer students than its seats uses only some seats of each desk.
-            $mask = !empty($room['picked']) ? $room['picked']
-                : (!empty($room['rows']) && (int) $room['capacity'] < self::layoutSeats($roomRows) ? self::seatMask($roomRows, (int) $room['capacity']) : null);
+            $mask = self::roomMask($room);
             foreach ($roomRows as $ri => [$desks, $seats]) {
                 $cols = array_fill(0, $seats, array_fill(0, $desks, null));
                 for ($d = 0; $d < $desks; $d++) {
                     $used = [];
+                    $prev = null;
                     foreach ($mask !== null ? $mask[$ri][$d] : range(0, $seats - 1) as $s) {
+                        if ($prev !== null && $s > $prev + 1) {
+                            $used = [];   // an empty seat in between: the same paper may sit here again
+                        }
+                        $prev = $s;
                         $g = $current[$s] ?? null;
                         if ($g === null || $groups[$g]['left'] <= 0 || isset($used[$groups[$g]['paper']])) {
                             $g = $pick($used, $current, $s);
