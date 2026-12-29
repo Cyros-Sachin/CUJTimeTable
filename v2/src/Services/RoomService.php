@@ -1019,15 +1019,25 @@ class RoomService
         $totalRooms = 0;
         $seatedAll = 0;
         $unseatedAll = 0;
-        $centres = [];
+        $todo = [];
+        $all = [];
+        foreach ($slots as $slot) {
+            $key = $slot['exam_date'] . '|' . $slot['time_slot_id'];
+            $all[$key] = $entries[$key] ?? [];
+            if ($mode !== 'empty' || !isset($hasSeating[$key])) {
+                $todo[] = $key;
+            }
+        }
+        // Sessions kept as they are: their classes keep the seats they have there.
+        $homes = $todo && count($todo) < count($all) ? SeatPlanService::homes(DutyService::overview($cycleId), $rooms) : [];
+        $plans = SeatAllotter::planCycle($all, $todo, $rooms, $homes);
         foreach ($slots as $k => $slot) {
             $key = $slot['exam_date'] . '|' . $slot['time_slot_id'];
             if ($mode === 'empty' && isset($hasSeating[$key])) {
                 $kept++;
                 continue;
             }
-            $plan = SeatAllotter::planSession($entries[$key] ?? [], $rooms, $centres);
-            $centres += $plan['centres'];   // a department keeps its centre in the later sessions
+            $plan = $plans[$key];
             $seating[] = ['exam_date' => $slot['exam_date'], 'time_slot_id' => $slot['time_slot_id'], 'rooms' => $plan['rooms']];
             $seated = array_sum(array_column($plan['rooms'], 1));
             $unseated = array_sum(array_column($plan['unseated'], 'students'));
@@ -1035,7 +1045,7 @@ class RoomService
                 'exam_date' => $slot['exam_date'], 'time_slot_label' => $slot['time_slot_label'],
                 'registered' => $slot['total_students'], 'seated' => $seated, 'unseated' => $unseated,
                 'rooms' => count($plan['rooms']), 'capacity' => array_sum(array_column($rooms, 'capacity')),
-                'unseated_groups' => $plan['unseated'], 'split' => $plan['split'],
+                'unseated_groups' => $plan['unseated'], 'split' => $plan['split'], 'moved' => $plan['moved'],
             ];
             $totalRooms += count($plan['rooms']);
             $seatedAll += $seated;

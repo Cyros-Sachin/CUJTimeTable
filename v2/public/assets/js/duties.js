@@ -1420,6 +1420,7 @@ function renderAutoSeat() {
     el('p', { class: 'small text-muted mb-2' }, [
       'Seats every regular session of the date sheet in the ticked rooms, in the room-list order. ',
       'A class is seated continuously, room after room, until it is over; all students of a department sit in one centre. ',
+      'A class keeps the same rooms and seats for all its papers. ',
       'Students of one paper never sit side by side at a desk: the seats between them stay empty or go to another paper. ',
       'Re-appear sessions are not touched. The result is the normal seating: check or adjust it with the ',
       el('b', {}, 'Seating template'), ' download on the Duty chart tab, then regenerate the rotation to post teachers room-wise.',
@@ -1474,7 +1475,11 @@ function showAllotResult(box, res, dryRun) {
     box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' },
       `${split.length} session(s) have a department in more than one centre, because no choice of centres was found that seats every department whole in the ticked rooms. Tick more rooms in one centre to keep them together.`));
   }
-  const rows = res.sessions.map((x) => el('tr', { class: x.unseated || (x.split || []).length ? 'table-warning' : '' }, [
+  const moved = res.sessions.filter((x) => (x.moved || []).length);
+  box.appendChild(moved.length
+    ? el('div', { class: 'alert alert-warning py-2 small mb-2' }, `${moved.length} session(s) have a class away from its usual rooms, because the session could not be seated otherwise. Tick more rooms to keep every class in place.`)
+    : el('div', { class: 'small text-success mb-2' }, 'Every class keeps the same rooms for all its papers.'));
+  const rows = res.sessions.map((x) => el('tr', { class: x.unseated || (x.split || []).length || (x.moved || []).length ? 'table-warning' : '' }, [
     el('td', { class: 'text-nowrap' }, ddmmyyyy(x.exam_date)),
     el('td', { class: 'text-nowrap' }, x.time_slot_label),
     el('td', {}, String(x.registered)),
@@ -1483,9 +1488,10 @@ function showAllotResult(box, res, dryRun) {
     el('td', { class: 'small' }, x.unseated ? [el('b', {}, String(x.unseated)), el('div', { class: 'text-muted' },
       x.unseated_groups.map((g) => `${g.program} (Sem ${g.semester}) ${g.course_code}: ${g.students}`).join('; '))] : '—'),
     el('td', { class: 'small' }, (x.split || []).length ? x.split.map((d) => el('div', {}, `${d.department}: ${d.centres.map((k) => `${k.centre} ${k.students}`).join(', ')}`)) : '—'),
+    el('td', { class: 'small' }, (x.moved || []).length ? x.moved.map((g) => el('div', {}, `${g.program} (Sem ${g.semester})`)) : '—'),
   ]));
   box.appendChild(el('div', { class: 'table-scroll', style: 'max-height: 420px; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Date', 'Session', 'Registered', 'Seated', 'Rooms', 'Not seated', 'Split between centres'].map((h) => el('th', {}, h)))),
+    el('thead', {}, el('tr', {}, ['Date', 'Session', 'Registered', 'Seated', 'Rooms', 'Not seated', 'Split between centres', 'Not in usual rooms'].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows),
   ])));
 }
@@ -1682,8 +1688,9 @@ function renderSeatPlan() {
   const slots = (overview.slots || []).filter((s) => s.has_seating);
   wrap.appendChild(el('h3', { class: 'h6 fw-semibold mb-1' }, 'Seating plan, room-wise with roll numbers'));
   wrap.appendChild(el('p', { class: 'small text-muted mb-2' }, [
-    'One page per room per session: the room drawn row by row as in Admin > Rooms & Capacity, with the roll number on every seat, ',
-    'the programmes and roll ranges of the room, an "Absent" column and invigilator signatures. Rolls come from the roll lists (right); ',
+    'A notice for each room: the rows of the room with the roll number on every seat, and the room name in large letters. ',
+    'Days on which the room has the same seating share one sheet with all the dates; choose a date for a sheet of that day alone. ',
+    'The detailed version is one page per room per session with papers, roll ranges, an "Absent" column and invigilator signatures. Rolls come from the roll lists (right); ',
     "each programme's list runs on from room to room in order. Without a list the seat shows a serial number.",
   ]));
   if (!slots.length) {
@@ -1698,8 +1705,9 @@ function renderSeatPlan() {
   ]);
   const info = el('div', { class: 'small text-muted mb-2' });
   const pdfBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Seating plan PDF']);
+  const detailBtn = el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Detailed PDF (absent column)']);
   const xlsBtn = el('a', { class: 'btn btn-outline-success btn-sm', href: '#' }, [el('i', { class: 'bi bi-file-earmark-spreadsheet me-1' }), 'Seating capacity by session (Excel)']);
-  wrap.append(filters, info, el('div', { class: 'd-flex flex-wrap gap-2' }, [pdfBtn, xlsBtn]),
+  wrap.append(filters, info, el('div', { class: 'd-flex flex-wrap gap-2' }, [pdfBtn, detailBtn, xlsBtn]),
     el('div', { class: 'small text-muted mt-2' }, 'The Excel has one sheet per session in the Seating Capacity layout (Building, Floor, Room, Desk Capacity, Seating Capacity, Alloted to) and a Summary sheet, for the date, session and centre chosen above.'));
 
   const fill = (id, items, allLabel) => {
@@ -1724,14 +1732,15 @@ function renderSeatPlan() {
     fill('spRoom', [...new Map(inCentre.map((r) => [r.room, r.room])).entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })), 'All rooms');
     f = current();
     const pages = inSlot.reduce((n, s) => n + s.rooms.filter((r) => (!f.centre || r.centre === f.centre) && (!f.room || r.room === f.room)).length, 0);
-    info.textContent = `${pages} page${pages === 1 ? '' : 's'} (one per room per session) in ${inSlot.length} session(s).`;
-    pdfBtn.disabled = pages === 0;
+    info.textContent = `${pages} room seating${pages === 1 ? '' : 's'} in ${inSlot.length} session(s).`;
+    pdfBtn.disabled = detailBtn.disabled = pages === 0;
     xlsBtn.href = `/api/duties/session-capacity-excel${buildQuery({ cycle_id: cycleId, date: f.date, slot_id: f.slot_id, centre: f.centre })}`;
   };
   fill('spDate', [...new Map(slots.map((s) => [s.exam_date, `${ddmmyyyy(s.exam_date)} (${s.weekday})`])).entries()].sort((a, b) => a[0].localeCompare(b[0])), 'All days');
   ['spDate', 'spSlot', 'spCentre', 'spRoom'].forEach((id) => $(id).addEventListener('change', refresh));
   refresh();
   pdfBtn.addEventListener('click', () => downloadPdfWithOptions(`/api/duties/seat-plan-pdf${buildQuery({ cycle_id: cycleId, ...current() })}`));
+  detailBtn.addEventListener('click', () => downloadPdfWithOptions(`/api/duties/seat-plan-pdf${buildQuery({ cycle_id: cycleId, ...current(), style: 'detailed' })}`));
 }
 
 async function renderRolls() {

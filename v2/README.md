@@ -153,7 +153,9 @@ Exam Cell only.
   capacity = the seats picked; cleared when the rows change; *Back to automatic* undoes it).
 - **Invigilation Duties > Seating** tab, per exam cycle: tick the rooms to use (by centre or one by one) and
   save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
-  Rules (`SeatAllotter`): a class is seated continuously, seat after seat and room after room, until it is
+  Rules (`SeatAllotter`): a class gets its rooms and seats once and keeps them for all its papers (the
+  largest session is planned first; classes with a common paper on any day are kept apart from the start; the
+  preview lists a class that has to move). A class is seated continuously, seat after seat and room after room, until it is
   over; another class starts only then, or on seats the class cannot use. All students of a department sit
   in one centre (the same one every session where it fits); when the ticked rooms cannot take every
   department whole, whole classes are kept together first and the preview lists the split. Students of one
@@ -173,7 +175,10 @@ Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` 
   Course Code) or one row per range (`25BOT001-25BOT045`), and upload. Uploading a programme +
   semester replaces its list. A list with a Course Code is used only for that paper (electives); in a
   session where it is used, the programme's full list skips those students for its other papers.
-- **Seating plan PDF**: one page per room per session, the room drawn as in Admin > Rooms & Capacity
+- **Seating plan PDF**: a notice per room (`views/pdf/seat-notice.php`), landscape: title, centre, room,
+  classes, ROW blocks with the roll number on every seat, and the room name in large letters. Sessions in
+  which the room has the same students on the same seats share one sheet that lists the dates.
+- **Detailed PDF**: one page per room per session, the room drawn as in Admin > Rooms & Capacity
   (ROW blocks, a column per seat, a line per desk, front at the top) with the roll number on every
   seat, a colour + letter per programme, column totals, a table of programmes / papers / roll ranges
   with an *Absent* column, and invigilator signature lines. Choose date, session, centre or room.

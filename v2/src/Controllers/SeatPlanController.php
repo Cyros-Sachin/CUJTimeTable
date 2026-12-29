@@ -68,7 +68,7 @@ class SeatPlanController
         Response::json(['deleted' => $n]);
     }
 
-    /** ?cycle_id=&date=&slot_id=&centre=&room= : one page per room per session. */
+    /** ?cycle_id=&date=&slot_id=&centre=&room= : a notice per room (one sheet for all days with the same seating); style=detailed: a page per room per session with an Absent column. */
     public function pdf(Request $request): void
     {
         $user = Auth::requireRole('EXAM_CELL');
@@ -86,10 +86,16 @@ class SeatPlanController
             throw new HttpException(404, 'NOT_FOUND', 'No seating to print for this choice. Allot or upload the seating first.');
         }
         $extras = pdf_extras($user, $q);
-        $pdf = PdfService::renderSeatPlanPdf($overview['cycle'], $pages, $extras);
+        $detailed = ($q['style'] ?? '') === 'detailed';
+        if ($detailed) {
+            $pdf = PdfService::renderSeatPlanPdf($overview['cycle'], $pages, $extras);
+        } else {
+            $pages = SeatPlanService::notices($pages);
+            $pdf = PdfService::renderSeatNoticePdf($overview['cycle'], $pages, $extras);
+        }
         AuditService::log((int) $user['id'], 'SEAT_PLAN_EXPORT', 'duty_rosters', (string) $overview['roster']['id'], $filter + ['pages' => count($pages)], $request->ip);
         $suffix = trim((string) preg_replace('/[^a-z0-9]+/i', '_', implode(' ', array_filter([$filter['date'], $filter['centre'], $filter['room']]))), '_');
-        Response::streamPdf($pdf, 'CUJ_Seating_Plan_' . self::fileLabel($overview['cycle']) . ($suffix !== '' ? '_' . $suffix : '') . '.pdf', false);
+        Response::streamPdf($pdf, 'CUJ_Seating_Plan_' . ($detailed ? 'Detailed_' : '') . self::fileLabel($overview['cycle']) . ($suffix !== '' ? '_' . $suffix : '') . '.pdf', false);
     }
 
     /** Seating capacity sheet per session (Excel): ?cycle_id=&date=&slot_id=&centre= */

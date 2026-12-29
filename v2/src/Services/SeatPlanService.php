@@ -14,7 +14,8 @@ namespace App\Services;
  * rules as the automatic allotment (SeatAllotter::drawRoom), then roll numbers are given out down
  * each seat column, row after row. Each programme's roll list is used in order across the rooms of
  * the session, so the first room of a programme gets its first rolls. Without a roll list the seat
- * shows the programme's serial number.
+ * shows the programme's serial number. A class in the same room in several sessions is drawn on the same
+ * seats each time.
  */
 class SeatPlanService
 {
@@ -35,8 +36,11 @@ class SeatPlanService
         foreach ($rooms as $r) {
             $master[mb_strtolower($r['label'])] = $r;
         }
+        $drawings = self::drawings($overview, $master)[0];
+        $days = array_values(array_unique(array_column($overview['slots'], 'exam_date')));
+        sort($days);
         $pages = [];
-        foreach ($overview['slots'] as $s) {
+        foreach ($overview['slots'] as $si => $s) {
             if (empty($s['has_seating'])) {
                 continue;
             }
@@ -60,9 +64,10 @@ class SeatPlanService
                     }
                 }
             }
-            foreach ($s['rooms'] as $room) {
+            foreach ($s['rooms'] as $i => $room) {
                 // Every room of the session is planned (so the rolls run on in order); only the chosen ones are printed.
-                $page = self::roomPage($s, $room, $master[mb_strtolower((string) $room['room'])] ?? null, $pools, $next);
+                $page = self::roomPage($s, $room, $drawings[$si][$i], $pools, $next)
+                    + ['room_name' => $master[mb_strtolower((string) $room['room'])]['name'] ?? (string) $room['room'], 'day' => array_search($s['exam_date'], $days, true) + 1];
                 if (isset($filter['centre']) && $filter['centre'] !== null && $filter['centre'] !== '' && mb_strtolower((string) $room['centre']) !== mb_strtolower($filter['centre'])) {
                     continue;
                 }
@@ -116,37 +121,177 @@ class SeatPlanService
         return $groups;
     }
 
-    private static function roomPage(array $s, array $room, ?array $master, array $pools, array &$next): array
+    /**
+     * One notice per room and seating: the sessions in which a room has the same students on the same seats are put together.
+     *
+     * @param list<array> $pages pages()
+     * @return list<array> the first page of each, with 'sessions' => list of {s, day}
+     */
+    public static function notices(array $pages): array
     {
-        $groups = self::roomGroups($room);
+        $out = [];
+        foreach ($pages as $p) {
+            $key = $p['room'] . '|' . md5((string) json_encode([
+                array_map(fn ($r) => array_map(fn ($col) => array_map(fn ($cell) => $cell['roll'] ?? null, $col), $r['cells']), $p['rows']),
+                array_column($p['overflow'], 'rolls'),
+                array_map(fn ($g) => [$g['program'], $g['semester']], $p['groups']),
+            ]));
+            $out[$key] ??= $p + ['sessions' => []];
+            $out[$key]['sessions'][] = ['s' => $p['s'], 'day' => $p['day']];
+        }
+        return array_values($out);
+    }
+
+    /** Seats of the classes in the saved seating, for SeatAllotter::planCycle(): class => [room index in $rooms, row, seat, desk]. */
+    public static function homes(array $overview, array $rooms): array
+    {
+        $master = [];
+        $index = [];
+        foreach ($rooms as $i => $r) {
+            $master[mb_strtolower($r['label'])] = $r;
+            $index[mb_strtolower($r['label'])] = $i;
+        }
+        $out = [];
+        foreach (self::drawings($overview, $master)[1] as $class => $list) {
+            foreach ($list as $label => $cells) {
+                if (!isset($index[$label])) {
+                    unset($out[$class]);
+                    continue 2;     // sits in a room no longer chosen
+                }
+                foreach ($cells as $c) {
+                    $out[$class][] = [$index[$label], ...$c];
+                }
+            }
+            sort($out[$class]);
+        }
+        return $out;
+    }
+
+    /**
+     * Draw every room of every session, the largest session first, each class on the seats it already has.
+     *
+     * @return array{0:array, 1:array} [session index => room index => {groups, drawn, plain}, class => room label => cells [row, seat, desk]]
+     */
+    private static function drawings(array $overview, array $master): array
+    {
+        $papers = [];       // class => papers of the cycle
+        $order = [];
+        foreach ($overview['slots'] as $si => $s) {
+            if (empty($s['has_seating'])) {
+                continue;
+            }
+            $order[$si] = array_sum(array_column($s['rooms'], 'students'));
+            foreach ($s['rooms'] as $room) {
+                foreach (self::roomGroups($room) as $g) {
+                    foreach ($g['codes'] as $code) {
+                        $papers[DutyService::programKey($g['program'], $g['semester'])][$si . '#' . strtoupper((string) $code)] = true;
+                    }
+                }
+            }
+        }
+        arsort($order);
+        $out = [];
+        $homes = [];
+        foreach (array_keys($order) as $si) {
+            foreach ($overview['slots'][$si]['rooms'] as $i => $room) {
+                $label = mb_strtolower((string) $room['room']);
+                $groups = self::roomGroups($room);
+                $plannerRoom = self::plannerRoom($room, $master[$label] ?? null);
+                $entries = [];
+                $keep = [];
+                foreach ($groups as $g => $grp) {
+                    $class = DutyService::programKey($grp['program'], $grp['semester']);
+                    $own = '=' . ($grp['program'] !== '' ? $class : '#' . $g);
+                    // Several papers of one class in the room: who writes which is not known, so only the class itself is kept apart.
+                    $today = count($grp['codes']) === 1 ? [$own, $si . '#' . strtoupper((string) $grp['codes'][0])] : [$own];
+                    $entries[] = ['program' => $grp['program'], 'semester' => $grp['semester'], 'course_code' => '', 'student_count' => $grp['students'],
+                        'papers' => $grp['program'] !== '' ? array_merge([$own], array_keys($papers[$class] ?? [])) : $today, 'today' => $today];
+                    if ($grp['program'] !== '' && isset($homes[$class][$label])) {
+                        $keep[$g] = $homes[$class][$label];
+                    }
+                }
+                $drawn = SeatAllotter::drawRoom($entries, $plannerRoom, $keep);
+                $cells = [];
+                foreach ($drawn['rows'] as $r => $row) {
+                    foreach ($row['cols'] as $c => $col) {
+                        foreach ($col as $d => $g) {
+                            if ($g !== null && $groups[$g]['program'] !== '') {
+                                $cells[DutyService::programKey($groups[$g]['program'], $groups[$g]['semester'])][] = [$r, $c, $d];
+                            }
+                        }
+                    }
+                }
+                foreach ($cells as $class => $list) {
+                    if (count($list) > count($homes[$class][$label] ?? [])) {
+                        $homes[$class][$label] = $list;
+                    }
+                }
+                $out[$si][$i] = ['groups' => $groups, 'drawn' => $drawn, 'plain' => !isset($master[$label])];
+            }
+        }
+        return [$out, $homes];
+    }
+
+    /** The room as the allotter takes it: its desk rows, or rows of single desks when it is not in Admin > Rooms & Capacity. */
+    private static function plannerRoom(array $room, ?array $master): array
+    {
         $students = (int) $room['students'];
-        $plain = $master === null;
-        if ($plain) {
-            // Room not in Admin > Rooms & Capacity: one seat per desk, in rows of 10.
+        if ($master === null) {
             $rows = [];
             for ($left = max(1, $students); $left > 0; $left -= self::PLAIN_ROW_DESKS) {
                 $rows[] = [min(self::PLAIN_ROW_DESKS, $left), 1];
             }
-            $master = ['rows' => $rows, 'desks' => array_sum(array_column($rows, 0)), 'capacity' => array_sum(array_column($rows, 0)), 'picked' => null];
+            $n = array_sum(array_column($rows, 0));
+            return ['rows' => $rows, 'desks' => $n, 'capacity' => $n, 'picked' => null];
         }
-        $plannerRoom = $master + ['label' => $room['room'], 'centre' => $room['centre'], 'floor' => $room['floor'] ?? ''];
         // A room seated beyond its set capacity (by hand) still shows everyone it can.
-        $seats = !empty($plannerRoom['rows']) ? RoomService::layoutSeats($plannerRoom['rows']) : (int) $plannerRoom['capacity'];
-        if (empty($plannerRoom['picked']) && $students > (int) $plannerRoom['capacity']) {
-            $plannerRoom['capacity'] = min($seats, $students);
+        $seats = !empty($master['rows']) ? RoomService::layoutSeats($master['rows']) : (int) $master['capacity'];
+        if (empty($master['picked']) && $students > (int) $master['capacity']) {
+            $master['capacity'] = min($seats, $students);
         }
-        $entries = [];
-        foreach ($groups as $i => $g) {
-            // One paper = one code (two programmes writing the same code never share a desk).
-            $paper = count($g['codes']) === 1 ? $g['codes'][0] : 'G' . $i . ':' . DutyService::programKey($g['program'], $g['semester']);
-            $entries[] = ['program' => $g['program'] !== '' ? $g['program'] : '#' . $i, 'semester' => $g['semester'], 'course_code' => $paper, 'student_count' => $g['students']];
+        return $master;
+    }
+
+    /**
+     * Roll list for several papers of one class in one room: everyone on the papers' own lists, in the order of the
+     * programme's list; the whole programme's list as well when a paper has no list of its own.
+     */
+    private static function joinedPool(array $pools, array $g): array
+    {
+        $full = $pools[RollService::poolKey($g['program'], $g['semester'])] ?? [];
+        $own = [];
+        $all = true;
+        foreach ($g['codes'] as $code) {
+            $list = $pools[RollService::poolKey($g['program'], $g['semester'], $code)] ?? null;
+            $all = $all && $list !== null;
+            foreach ($list ?? [] as $x) {
+                $own[$x['roll']] ??= $x;
+            }
         }
-        $drawn = SeatAllotter::drawRoom($entries, $plannerRoom);
+        $out = [];
+        foreach ($full as $x) {
+            if (!$own || !$all || isset($own[$x['roll']])) {
+                $out[] = $x;
+                unset($own[$x['roll']]);
+            }
+        }
+        return array_merge($out, array_values($own));
+    }
+
+    /** @param array{groups:list<array>, drawn:array, plain:bool} $drawing */
+    private static function roomPage(array $s, array $room, array $drawing, array $pools, array &$next): array
+    {
+        ['groups' => $groups, 'drawn' => $drawn, 'plain' => $plain] = $drawing;
+        $students = (int) $room['students'];
         // Roll list of each group: the paper's own list (electives), else the programme's.
         $poolOf = [];
         foreach ($groups as $i => $g) {
             $own = count($g['codes']) === 1 ? RollService::poolKey($g['program'], $g['semester'], $g['codes'][0]) : null;
             $poolOf[$i] = $own !== null && isset($pools[$own]) ? $own : RollService::poolKey($g['program'], $g['semester']);
+            if (count($g['codes']) > 1 && ($joined = self::joinedPool($pools, $g))) {
+                $poolOf[$i] .= implode('+', $g['codes']);
+                $pools[$poolOf[$i]] = $joined;
+            }
         }
         $serial = [];   // group => seats given in this room
         $legend = [];

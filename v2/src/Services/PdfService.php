@@ -210,6 +210,17 @@ class PdfService
         return $mpdf->Output('', 'S');
     }
 
+    /** Seating notices for the room doors: one landscape page per room and seating (SeatPlanService::notices()). */
+    public static function renderSeatNoticePdf(array $cycle, array $notices, array $extras = []): string
+    {
+        $mpdf = self::newMpdf('A4-L', ['margin_left' => 12, 'margin_right' => 12, 'margin_top' => 10, 'margin_bottom' => 8]);
+        foreach ($notices as $page) {
+            $mpdf->AddPage('L');
+            $mpdf->WriteHTML(View::renderPartial('pdf/seat-notice', ['cycle' => $cycle, 'page' => $page, 'note' => $extras['note'] ?? null]));
+        }
+        return $mpdf->Output('', 'S');
+    }
+
     /**
      * Roll-wise seating plans: one page per room per session (SeatPlanService::pages()). Rooms with
      * more than 9 seat columns are printed landscape.
