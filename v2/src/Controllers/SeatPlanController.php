@@ -81,7 +81,7 @@ class SeatPlanController
             'room' => is_string($q['room'] ?? null) && trim($q['room']) !== '' ? trim($q['room']) : null,
         ];
         $overview = DutyService::overview($cycleId);
-        $pages = SeatPlanService::pages($overview, RollService::pools($cycleId), RoomService::all(), $filter);
+        $pages = SeatPlanService::pages(DutyService::withSeatMaps($overview), RollService::pools($cycleId), RoomService::all(), $filter);
         if (!$pages) {
             throw new HttpException(404, 'NOT_FOUND', 'No seating to print for this choice. Allot or upload the seating first.');
         }

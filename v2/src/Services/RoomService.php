@@ -1028,6 +1028,7 @@ class RoomService
             }
         }
         $clashes = $extras ? RollService::clashes($cycleId, $entries, $extras) : [];
+        $rolls = $extras ? RollService::reappearRolls($cycleId, $extras) : [];
 
         $seating = [];
         $sessions = [];
@@ -1045,8 +1046,8 @@ class RoomService
             }
         }
         // Sessions kept as they are: their classes keep the seats they have there.
-        $homes = $todo && count($todo) < count($all) ? SeatPlanService::homes(DutyService::overview($cycleId), $rooms) : [];
-        $plans = SeatAllotter::planCycle($all, $todo, $rooms, $homes, $extras);
+        $homes = $todo && count($todo) < count($all) ? SeatPlanService::homes(DutyService::withSeatMaps(DutyService::overview($cycleId)), $rooms) : [[], []];
+        $plans = SeatAllotter::planCycle($all, $todo, $rooms, $homes[0], $extras, $rolls, $homes[1]);
         foreach ($slots as $k => $slot) {
             $key = $slot['exam_date'] . '|' . $slot['time_slot_id'];
             if ($mode === 'empty' && isset($hasSeating[$key])) {
@@ -1062,7 +1063,8 @@ class RoomService
                 'registered' => $slot['total_students'], 'seated' => $seated, 'unseated' => $unseated,
                 'rooms' => count($plan['rooms']), 'capacity' => array_sum(array_column($rooms, 'capacity')),
                 'unseated_groups' => $plan['unseated'], 'split' => $plan['split'], 'moved' => $plan['moved'],
-                'reappear' => array_sum(array_column($extras[$key] ?? [], 'student_count')), 'clashes' => $clashes[$key] ?? [],
+                'reappear' => array_sum(array_column($extras[$key] ?? [], 'student_count')), 'clashes' => $clashes[$key] ?? [], 'reseated' => $plan['reseated'],
+                'no_roll' => array_sum(array_map(fn ($e) => max(0, (int) $e['student_count'] - count($rolls[$key][DutyService::programKey($e['program'], (int) $e['semester'])] ?? [])), $extras[$key] ?? [])),
             ];
             $totalRooms += count($plan['rooms']);
             $seatedAll += $seated;

@@ -25,10 +25,11 @@ $bySem = [];
 foreach ($page['groups'] as $g) {
     $bySem[(int) $g['semester']][] = $g['program'] !== '' ? $g['program'] : implode(', ', $g['codes']);
 }
+$bySem = array_map(fn ($names) => array_values(array_unique($names)), $bySem);
 ksort($bySem);
 $sems = array_filter(array_keys($bySem));
 // No dates on the notice: the day number, when the sheet is not for all days of the room.
-$days = count($sessions) === 1 || $page['sheets'] > 1 || $page['reappear'] ? array_values(array_unique(array_map(fn ($x) => (int) $x['day'], $sessions))) : [];
+$days = count($sessions) === 1 || $page['sheets'] > 1 ? array_values(array_unique(array_map(fn ($x) => (int) $x['day'], $sessions))) : [];
 $sub = ($page['reappear'] ? 'RE-APPEAR, ' : '') . implode(' / ', $shifts) . ' Shift' . ($days ? ' Day ' . implode(', ', array_map($roman, $days)) : '')
     . ($sems ? ', Sem ' . implode(', ', array_map($ordinal, $sems)) : '');
 $floor = trim((string) $page['floor']);

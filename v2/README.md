@@ -168,7 +168,9 @@ Exam Cell only.
   (default: own centre, duties by hand, not seated) or *Along with regular*: they join the ordinary session and are
   seated after the regular classes on the free seats, by the same rules, without moving a regular student. In the
   seating each paper is a programme "X (Re-appear CODE)". Their rolls are uploaded with Exam Type = Re-appear and the
-  Course Code; the preview lists students with two papers in one session. Seating notices give them sheets of their own.
+  Course Code; the preview lists students with two papers in one session. A re-appear student (by roll number, so upload the lists before allotting)
+  keeps one seat for all papers. Seating notices give them sheets of their own. The seats are saved in
+  `duty_rooms.seat_map` (migration 027).
 
 Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` (`db/migrations/022_exam_rooms.sql`).
 

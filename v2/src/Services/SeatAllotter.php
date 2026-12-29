@@ -17,7 +17,8 @@ namespace App\Services;
  *   already placed in an earlier session keeps its centre when it fits. Only when the ticked rooms
  *   cannot take every department whole is one split, by whole classes first; planSession() reports it.
  * - Re-appear students seated along with regular ones ($extras) come last, on the seats left free, by the same
- *   rules; the regular classes do not move for them.
+ *   rules; the regular classes do not move for them. A re-appear student (known by roll number) gets one seat
+ *   that is free on every day of their papers, and keeps it.
  * - Students of one paper never sit side by side at a desk (a seat kept empty separates them).
  */
 class SeatAllotter
@@ -33,9 +34,12 @@ class SeatAllotter
      * @param list<array>  $rooms  chosen rooms, in fill order
      * @param array<string,list<array{0:int,1:int,2:int,3:int}>> $homes seats classes already have (sessions kept as they are): class => [room index, row, seat, desk]
      * @param array<string,list<array>> $extras session key => entries seated after the classes, for that session only
-     * @return array<string,array> session key => planSession() result + 'moved': classes not in their usual rooms
+     * @param array<string,array<string,list<string>>> $rolls session key => class => roll numbers of $extras
+     * @param array<string,array> $known roll number => [room index, row, seat, desk] in the sessions that are kept
+     * @return array<string,array> session key => planSession() result + 'moved': classes not in their usual rooms,
+     *         'reseated': re-appear students not on their usual seat; every room spec has its seat map at index 6
      */
-    public static function planCycle(array $sessions, array $todo, array $rooms, array $homes = [], array $extras = []): array
+    public static function planCycle(array $sessions, array $todo, array $rooms, array $homes = [], array $extras = [], array $rolls = [], array $known = []): array
     {
         $classes = [];
         $papers = [];       // class => papers of the whole cycle
@@ -56,8 +60,13 @@ class SeatAllotter
             $cycle = array_map(fn ($c) => ['papers' => $papers[self::classKey($c)]] + $c, $day);
             $best = null;
             // Usual seats first; then a new plan for the day alone, at last paper by paper.
-            foreach ([[$cycle, true], [$day, true], [$cycle, false], [$day, false], [$sessions[$k] ?? [], false]] as [$entries, $keep]) {
-                $plan = self::planSession($entries, $rooms, $prefer, $keep ? $homes : []);
+            $tries = [[$cycle, true, $rooms], [$day, true, $rooms], [$cycle, false, $rooms], [$day, false, $rooms], [$sessions[$k] ?? [], false, $rooms]];
+            $held = self::holdSeats($rooms, $rolls[$k] ?? [], array_column(array_map(fn ($c) => [self::classKey($c), $c['today']], self::classes($extras[$k] ?? [], (string) $k)), 1, 0), $known, array_map(fn ($c) => array_slice($homes[self::classKey($c)] ?? [], 0, $c['student_count']), $day));
+            if ($held !== null) {
+                array_unshift($tries, [$cycle, true, $held], [$day, true, $held]);
+            }
+            foreach ($tries as [$entries, $keep, $in]) {
+                $plan = self::planSession($entries, $in, $prefer, $keep ? $homes : []);
                 $left = array_sum(array_column($plan['unseated'], 'students'));
                 if ($best === null || $left < $best[0]) {
                     $best = [$left, $plan, $keep];
@@ -83,29 +92,293 @@ class SeatAllotter
                     $homes[$key] = $cells;
                 }
             }
-            $out[$k] = !empty($extras[$k]) ? self::addExtras($plan, $day, self::classes($extras[$k], (string) $k), $rooms, $prefer) : $plan;
+            $out[$k] = $plan;
         }
-        return $out;
+        $more = [];
+        foreach ($order as $k) {
+            $more[$k] = self::classes($extras[$k] ?? [], (string) $k);
+        }
+        return self::seatExtras($out, $classes, $more, $rooms, $prefer, $rolls, $known);
     }
 
-    /** Seat $extras on the free seats of a finished plan. */
-    private static function addExtras(array $plan, array $day, array $extras, array $rooms, array $prefer): array
+    /** Give every re-appear student one seat for all their papers, then write the room lists and seat maps of all sessions. */
+    private static function seatExtras(array $plans, array $classes, array $extras, array $rooms, array $prefer, array $rolls, array $known): array
     {
-        $new = self::planSession(array_merge($day, $extras), $rooms, $prefer, $plan['cells'], true);
-        // The classes keep their place in each room's list (the drawing follows it); extras go behind them.
-        $before = array_column($plan['rooms'], 4, 0);
-        foreach ($new['rooms'] as &$room) {
-            $list = [];
-            foreach (array_merge($before[$room[0]] ?? [], $room[4]) as $p) {
-                $list[self::classKey($p)] ??= $p;
+        $seats = [];        // seat id => [room index, row, seat, desk, block]
+        foreach ($rooms as $ri => $room) {
+            foreach (self::seats($room) as [$r, $s, $d, $block]) {
+                $seats["{$ri}.{$r}.{$s}.{$d}"] = [$ri, $r, $s, $d, $ri . '|' . $block];
             }
-            foreach ($room[4] as $p) {
-                $list[self::classKey($p)]['students'] = $p['students'];
-            }
-            $room[4] = array_values($list);
         }
-        unset($room);
-        return ['moved' => $plan['moved']] + $new;
+        $busy = [];         // session => seat id
+        $papers = [];       // session => block => papers
+        $inRoom = [];       // session => room index => students
+        $sit = function (string $k, string $id, array $list) use (&$busy, &$papers, &$inRoom, $seats): void {
+            $busy[$k][$id] = true;
+            $papers[$k][$seats[$id][4]] = ($papers[$k][$seats[$id][4]] ?? []) + array_fill_keys($list, true);
+            $inRoom[$k][$seats[$id][0]] = ($inRoom[$k][$seats[$id][0]] ?? 0) + 1;
+        };
+        $students = [];     // id => {roll, department, program, at: session => class}
+        $info = [];         // session => class => entry
+        foreach ($plans as $k => $plan) {
+            foreach ($classes[$k] ?? [] as $c) {
+                $info[$k][self::classKey($c)] = $c;
+            }
+            foreach ($plan['cells'] as $key => $cells) {
+                foreach ($cells as $cell) {
+                    $sit((string) $k, implode('.', $cell), $info[$k][$key]['today']);
+                }
+            }
+            foreach ($extras[$k] ?? [] as $c) {
+                $key = self::classKey($c);
+                $info[$k][$key] = $c;
+                $list = array_values($rolls[$k][$key] ?? []);
+                for ($i = 0, $n = max($c['student_count'], count($list)); $i < $n; $i++) {
+                    $id = isset($list[$i]) ? 'r:' . strtoupper($list[$i]) : "?{$k}|{$key}|{$i}";
+                    if (isset($students[$id]['at'][$k])) {
+                        $id .= '#' . $key;      // two papers at once: reported as a clash, needs two seats
+                    }
+                    $students[$id] ??= ['roll' => $list[$i] ?? null, 'department' => trim((string) $c['department']), 'program' => $c['program'], 'at' => []];
+                    $students[$id]['at'][$k] = $key;
+                }
+            }
+        }
+        $open = function (string $k, string $key, string $id) use (&$busy, &$papers, $seats, &$info): bool {
+            return !isset($busy[$k][$id]) && !self::meets($papers[$k][$seats[$id][4]] ?? [], ['papers' => $info[$k][$key]['today']]);
+        };
+        // Those who already have a seat first, then those with the fewest possible seats.
+        $choice = [];
+        foreach ($students as $id => $st) {
+            $kind = json_encode($st['at']);
+            $choice[$kind] ??= count(array_filter(array_keys($seats), function ($seat) use ($st, $open) {
+                foreach ($st['at'] as $k => $key) {
+                    if (!$open((string) $k, $key, $seat)) {
+                        return false;
+                    }
+                }
+                return true;
+            }));
+            $students[$id]['choice'] = isset($known[strtoupper((string) $st['roll'])]) ? -1 : $choice[$kind];
+        }
+        uasort($students, fn ($a, $b) => [$a['choice'], $a['department'], $a['program']] <=> [$b['choice'], $b['department'], $b['program']] ?: strnatcasecmp((string) $a['roll'], (string) $b['roll']));
+
+        $where = [];        // session => student id => seat id
+        $owner = [];        // seat id => a re-appear student has it on some day
+        foreach ($known as $cell) {
+            $owner[implode('.', $cell)] = true;
+        }
+        $extraRoom = [];    // room index => has re-appear students
+        foreach ($students as $id => $st) {
+            $todo = $st['at'];
+            $home = isset($known[strtoupper((string) $st['roll'])]) ? implode('.', $known[strtoupper((string) $st['roll'])]) : null;
+            while ($todo) {
+                $best = null;
+                $bestScore = null;
+                foreach ($seats as $seat => [$ri]) {
+                    $days = [];
+                    $empty = 0;
+                    $full = 0;
+                    foreach ($todo as $k => $key) {
+                        if ($open((string) $k, $key, $seat)) {
+                            $days[] = $k;
+                            $n = $inRoom[$k][$ri] ?? 0;
+                            $empty += $n === 0 ? 1 : 0;
+                            $full = max($full, $n);
+                        }
+                    }
+                    if (!$days) {
+                        continue;
+                    }
+                    // Most days, the known seat, the department's centre, rooms in use, a seat of one's own, rooms with re-appear students, most free seats.
+                    $score = [-count($days), $seat !== $home, isset($prefer[$st['department']]) && $prefer[$st['department']] !== self::centreKey($rooms[$ri]), $empty,
+                        isset($owner[$seat]), !isset($extraRoom[$ri]), $full - (int) $rooms[$ri]['capacity']];
+                    if ($bestScore === null || $score < $bestScore) {
+                        $best = [$seat, $days];
+                        $bestScore = $score;
+                    }
+                }
+                if ($best === null) {
+                    break;
+                }
+                [$seat, $days] = $best;
+                foreach ($days as $k) {
+                    $sit((string) $k, $seat, $info[$k][$todo[$k]]['today']);
+                    $where[$k][$id] = $seat;
+                    unset($todo[$k]);
+                }
+                $home ??= $seat;
+                $owner[$seat] = true;
+                $extraRoom[$seats[$seat][0]] = true;
+                $prefer[$st['department']] ??= self::centreKey($rooms[$seats[$seat][0]]);
+            }
+        }
+        // A seat for everyone comes before the same seat: a session that leaves someone out is filled on its own if that seats more.
+        foreach ($plans as $k => $plan) {
+            $here = array_filter($students, fn ($st) => isset($st['at'][$k]));
+            if (count($where[$k] ?? []) >= count($here)) {
+                continue;
+            }
+            $all = [];
+            foreach ($here as $id => $st) {
+                $all[$st['at'][$k]][] = $id;
+            }
+            $entries = array_map(fn ($c) => ['student_count' => count($all[self::classKey($c)])] + $c, $extras[$k]);
+            $new = self::planSession(array_merge($classes[$k] ?? [], $entries), $rooms, $prefer, $plan['cells'], true);
+            $try = [];
+            foreach ($all as $key => $ids) {
+                foreach ($new['cells'][$key] ?? [] as $i => $cell) {
+                    $try[$ids[$i]] = implode('.', $cell);
+                }
+            }
+            if (count($try) > count($where[$k] ?? [])) {
+                $where[$k] = $try;
+            }
+        }
+
+        $usual = [];        // student id => seat of most days
+        foreach ($students as $id => $st) {
+            $on = array_count_values(array_filter(array_map(fn ($k) => $where[$k][$id] ?? null, array_keys($st['at']))));
+            arsort($on);
+            $home = isset($known[strtoupper((string) $st['roll'])]) ? implode('.', $known[strtoupper((string) $st['roll'])]) : null;
+            $usual[$id] = $home ?? array_key_first($on);
+        }
+        foreach ($plans as $k => $plan) {
+            $cells = [];    // room index => [row, seat, desk, class, roll]
+            foreach ($plan['cells'] as $key => $list) {
+                foreach ($list as [$ri, $r, $s, $d]) {
+                    $cells[$ri][] = [$r, $s, $d, $key, null];
+                }
+            }
+            $extraCells = [];
+            $missing = [];
+            $plans[$k]['reseated'] = [];
+            foreach ($students as $id => $st) {
+                if (!isset($st['at'][$k])) {
+                    continue;
+                }
+                $key = $st['at'][$k];
+                if (!isset($where[$k][$id])) {
+                    $missing[$key] = ($missing[$key] ?? 0) + 1;
+                    continue;
+                }
+                [$ri, $r, $s, $d] = $seats[$where[$k][$id]];
+                $cells[$ri][] = [$r, $s, $d, $key, $st['roll']];
+                $extraCells[$key][] = [$ri, $r, $s, $d];
+                if ($st['roll'] !== null && $where[$k][$id] !== $usual[$id]) {
+                    $plans[$k]['reseated'][] = $st['roll'];
+                }
+            }
+            foreach ($missing as $key => $n) {
+                $c = $info[$k][$key];
+                $plans[$k]['unseated'][] = ['program' => $c['program'], 'semester' => $c['semester'], 'course_code' => $c['course_code'], 'students' => $n];
+            }
+            $plans[$k] = self::roomLists($plans[$k], $cells, $info[$k] ?? [], $rooms);
+            $plans[$k]['cells'] += $extraCells;
+        }
+        return $plans;
+    }
+
+    /** Room specs (with the seat map at index 6) and the departments in more than one centre, from the seats of a session. */
+    private static function roomLists(array $plan, array $cells, array $info, array $rooms): array
+    {
+        $before = array_column($plan['rooms'], null, 0);
+        $plan['rooms'] = [];
+        ksort($cells);
+        $where = [];
+        foreach ($cells as $ri => $list) {
+            $room = $rooms[$ri];
+            $old = $before[$room['label']] ?? null;
+            $n = array_count_values(array_column($list, 3));
+            // The classes in the order of the plan, re-appear papers behind them.
+            $keys = array_values(array_unique(array_merge(array_map(fn ($p) => self::classKey($p), $old[4] ?? []), array_keys($n))));
+            $programs = [];
+            $codes = $old !== null && $old[2] !== '' ? array_fill_keys(explode(', ', $old[2]), true) : [];
+            foreach ($keys as $key) {
+                $programs[] = ['program' => $info[$key]['program'], 'semester' => $info[$key]['semester'], 'students' => $n[$key]];
+                if ($old === null || !in_array($key, array_map(fn ($p) => self::classKey($p), $old[4]), true)) {
+                    foreach ($info[$key]['codes'] as $code) {
+                        if (DutyService::splitCodes($code) === [$code]) {
+                            $codes[$code] = true;
+                        }
+                    }
+                }
+                $dept = trim((string) $info[$key]['department']);
+                $where[$dept !== '' ? $dept : $info[$key]['program']][(string) $room['centre']] = ($where[$dept !== '' ? $dept : $info[$key]['program']][(string) $room['centre']] ?? 0) + $n[$key];
+            }
+            $at = array_flip($keys);
+            $plan['rooms'][] = [$room['label'], count($list), implode(', ', array_keys($codes)), $room['centre'], $programs, (string) ($room['floor'] ?? ''),
+                ['groups' => $keys, 'seats' => array_map(fn ($c) => [$c[0], $c[1], $c[2], $at[$c[3]], $c[4]], $list)]];
+        }
+        $plan['split'] = [];
+        foreach ($where as $dept => $list) {
+            if (count($list) > 1) {
+                arsort($list);
+                $plan['split'][] = ['department' => (string) $dept, 'centres' => array_map(fn ($c, $n) => ['centre' => (string) $c, 'students' => $n], array_keys($list), $list)];
+            }
+        }
+        return $plan;
+    }
+
+    /**
+     * The drawing of a room from its saved seat map; null when the map no longer fits the room or its programmes.
+     *
+     * @param array<string,int> $counts class => students in the room now
+     * @return array{rows:list<array>, left:array, rolls:array<string,string>}|null rows as in drawRoom() with positions in $counts; rolls: "row.seat.desk" => roll
+     */
+    public static function drawMap(array $map, array $counts, array $room): ?array
+    {
+        $there = [];
+        foreach (self::seats($room) as [$r, $s, $d]) {
+            $there["{$r}.{$s}.{$d}"] = true;
+        }
+        $at = array_flip(array_keys($counts));
+        $rows = [];
+        foreach (RoomService::seatRows($room) as [$desks, $seats]) {
+            $rows[] = ['desks' => $desks, 'seats' => $seats, 'cols' => array_fill(0, $seats, array_fill(0, $desks, null))];
+        }
+        $n = [];
+        $rolls = [];
+        foreach ($map['seats'] ?? [] as [$r, $s, $d, $g, $roll]) {
+            $key = $map['groups'][$g] ?? null;
+            $k = "{$r}.{$s}.{$d}";
+            if ($key === null || !isset($at[$key], $there[$k])) {
+                return null;
+            }
+            unset($there[$k]);
+            $rows[$r]['cols'][$s][$d] = $at[$key];
+            $n[$key] = ($n[$key] ?? 0) + 1;
+            if ($roll !== null) {
+                $rolls[$k] = (string) $roll;
+            }
+        }
+        foreach ($counts as $key => $want) {
+            if (($n[$key] ?? 0) !== $want) {
+                return null;
+            }
+        }
+        return ['rows' => $rows, 'left' => [], 'rolls' => $rolls];
+    }
+
+    /** The rooms without the seats that re-appear students of the session have on other days (unless a class sits there); null when there are none. */
+    private static function holdSeats(array $rooms, array $rolls, array $papers, array $known, array $homes): ?array
+    {
+        $class = [];
+        foreach ($homes as $cells) {
+            foreach ($cells as $cell) {
+                $class[implode('.', $cell)] = true;
+            }
+        }
+        $any = false;
+        foreach ($rolls as $key => $list) {
+            foreach ($list as $roll) {
+                $cell = $known[strtoupper((string) $roll)] ?? null;
+                if ($cell !== null && !isset($class[implode('.', $cell)])) {
+                    $rooms[$cell[0]]['held']["{$cell[1]}.{$cell[2]}.{$cell[3]}"] = $papers[$key] ?? [];
+                    $any = true;
+                }
+            }
+        }
+        return $any ? $rooms : null;
     }
 
     /** Entries of a session joined per class (programme + semester); `papers` are the session's papers of the class. */
@@ -381,7 +654,7 @@ class SeatAllotter
     /** Seats of a room not yet taken by classes that keep their seats. */
     private static function free(array $room): int
     {
-        return (int) $room['capacity'] - count($room['taken'] ?? []);
+        return (int) $room['capacity'] - count($room['taken'] ?? []) - count($room['held'] ?? []);
     }
 
     /** Add the seats of $g to the seats held in a room; null when one is not there, is taken, or is beside the same paper today. */
@@ -450,7 +723,9 @@ class SeatAllotter
                         $block++;
                         $level = 0;
                     }
-                    $out[] = [$level, $ri, $s, $d, "{$ri}.{$d}.{$block}"];
+                    if (!isset($room['held']["{$ri}.{$s}.{$d}"])) {
+                        $out[] = [$level, $ri, $s, $d, "{$ri}.{$d}.{$block}"];
+                    }
                     $level++;
                     $prev = $s;
                 }
@@ -476,6 +751,14 @@ class SeatAllotter
             $todo += $left[$g];
         }
         $seats = self::seats($room);
+        if (!empty($room['held'])) {
+            // Nobody with the same paper beside a seat that is kept for a re-appear student.
+            foreach (self::seats(['held' => []] + $room) as [$r, $s, $d, $block]) {
+                if (isset($room['held']["{$r}.{$s}.{$d}"])) {
+                    $used[$block] = ($used[$block] ?? []) + array_fill_keys($room['held']["{$r}.{$s}.{$d}"], true);
+                }
+            }
+        }
         if (!empty($room['taken'])) {
             $at = [];
             foreach ($room['taken'] as [$r, $s, $d, $g]) {

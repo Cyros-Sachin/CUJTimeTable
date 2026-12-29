@@ -537,6 +537,26 @@ class DutyService
         return $out;
     }
 
+    /** The overview with the saved seat map of each room (`seat_map`, migration 027); left out of overview() itself, as it is large. */
+    public static function withSeatMaps(array $overview): array
+    {
+        $pdo = Db::conn();
+        if (!self::hasColumn($pdo, 'duty_rooms', 'seat_map')) {
+            return $overview;
+        }
+        $stmt = $pdo->prepare('SELECT id, seat_map FROM duty_rooms WHERE roster_id = :r AND seat_map IS NOT NULL');
+        $stmt->execute(['r' => $overview['roster']['id']]);
+        $maps = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+        foreach ($overview['slots'] as &$s) {
+            foreach ($s['rooms'] as &$room) {
+                $room['seat_map'] = isset($maps[$room['id']]) ? json_decode($maps[$room['id']], true) : null;
+            }
+            unset($room);
+        }
+        unset($s);
+        return $overview;
+    }
+
     /** True once migration 017 (duty_rooms.programs) has run. */
     private static function hasProgramsColumn(PDO $pdo): bool
     {
@@ -1186,6 +1206,7 @@ class DutyService
             $del = $pdo->prepare('DELETE FROM duty_rooms WHERE id = :id');
             $setPrograms = self::hasProgramsColumn($pdo) ? $pdo->prepare('UPDATE duty_rooms SET programs = :p WHERE id = :id') : null;
             $setFloor = self::hasColumn($pdo, 'duty_rooms', 'floor') ? $pdo->prepare('UPDATE duty_rooms SET floor = :f WHERE id = :id') : null;
+            $setMap = self::hasColumn($pdo, 'duty_rooms', 'seat_map') ? $pdo->prepare('UPDATE duty_rooms SET seat_map = :m WHERE id = :id') : null;
             $roomCount = 0;
             foreach ($seating as $entry) {
                 $k = self::key($entry['exam_date'], (int) $entry['time_slot_id']);
@@ -1224,6 +1245,9 @@ class DutyService
                     $programs = $spec[4] ?? null;
                     if ($setPrograms && is_array($programs)) {
                         $setPrograms->execute(['p' => $programs ? json_encode(array_values($programs), JSON_UNESCAPED_UNICODE) : null, 'id' => $keep[$lk]]);
+                    }
+                    if ($setMap && isset($spec[6])) {
+                        $setMap->execute(['m' => json_encode($spec[6], JSON_UNESCAPED_UNICODE), 'id' => $keep[$lk]]);
                     }
                     $floor = $spec[5] ?? null;
                     if ($setFloor && is_string($floor)) {

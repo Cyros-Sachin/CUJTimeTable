@@ -68,6 +68,20 @@ class RollService
         return $out;
     }
 
+    /** Roll numbers of the re-appear entries: session => class (programKey of the reappearName()) => rolls. */
+    public static function reappearRolls(int $cycleId, array $extras): array
+    {
+        $pools = self::pools($cycleId);
+        $out = [];
+        foreach ($extras as $k => $list) {
+            foreach ($list as $e) {
+                [$program, $code] = DutyService::reappearParts($e['program']);
+                $out[$k][DutyService::programKey($e['program'], (int) $e['semester'])] = array_column($pools[self::poolKey($program, (int) $e['semester'], self::REAPPEAR . $code)] ?? [], 'roll');
+            }
+        }
+        return $out;
+    }
+
     /**
      * Students who write a regular and a re-appear paper in the same session, from the roll lists.
      *

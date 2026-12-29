@@ -1486,7 +1486,7 @@ function reappearChoice() {
   return el('div', { class: 'border rounded p-2 mb-2' }, [
     el('div', { class: 'small fw-semibold mb-1' }, `Re-appear papers (${n.papers} paper(s), ${n.students} students)`),
     radio(false, 'Separate: own centre, invigilators assigned by hand (Re-appear tab)'),
-    radio(true, 'Along with regular: seated after the regular classes on the free seats, by the same rules'),
+    radio(true, 'Along with regular: seated after the regular classes on the free seats, by the same rules; each student keeps one seat for all papers'),
   ]);
 }
 
@@ -1508,6 +1508,15 @@ function showAllotResult(box, res, dryRun) {
   }
   const extra = res.sessions.reduce((n, x) => n + (x.reappear || 0), 0);
   if (extra) box.appendChild(el('div', { class: 'small mb-2' }, `Including ${extra} re-appear student(s), along with the regular classes.`));
+  const noRoll = res.sessions.reduce((n, x) => n + (x.no_roll || 0), 0);
+  if (noRoll) box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' }, `${noRoll} re-appear seat(s) have no roll number yet. A student keeps one seat for all papers only when the roll lists are uploaded before allotting: upload them on the Seating plan tab, then allot again.`));
+  const reseated = res.sessions.filter((x) => (x.reseated || []).length);
+  if (reseated.length) {
+    box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' }, [
+      el('div', { class: 'fw-semibold' }, 'Re-appear students on another seat than usual (no seat is free on all their days; tick more rooms):'),
+      ...reseated.map((x) => el('div', {}, `${ddmmyyyy(x.exam_date)}: ${x.reseated.join(', ')}`)),
+    ]));
+  }
   const clashes = res.sessions.filter((x) => (x.clashes || []).length);
   if (clashes.length) {
     box.appendChild(el('div', { class: 'alert alert-danger py-2 small mb-2' }, [
