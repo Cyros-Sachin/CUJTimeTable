@@ -674,7 +674,11 @@ function renderReappear() {
       : ''),
   ]));
   if (!list.length) {
-    wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, 'No re-appear papers in this exam cycle.'));
+    const together = overview.roster.reappear_with_regular && (overview.reappear_papers || {}).papers;
+    wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, together
+      ? 'Re-appear students are seated along with the regular students, and the invigilators of those rooms cover them. Change this on the Seating tab.'
+        + (overview.reappear_kept ? ` ${overview.reappear_kept} duty(ies) assigned by hand earlier are kept but not used; they come back if you choose Separate.` : '')
+      : 'No re-appear papers in this exam cycle.'));
     return;
   }
   const rows = list.map((s) => el('tr', {}, [
@@ -1422,9 +1426,10 @@ function renderAutoSeat() {
       'A class is seated continuously, room after room, until it is over; all students of a department sit in one centre. ',
       'A class keeps the same rooms and seats for all its papers. ',
       'Students of one paper never sit side by side at a desk: the seats between them stay empty or go to another paper. ',
-      'Re-appear sessions are not touched. The result is the normal seating: check or adjust it with the ',
+      'Re-appear papers follow the choice below. The result is the normal seating: check or adjust it with the ',
       el('b', {}, 'Seating template'), ' download on the Duty chart tab, then regenerate the rotation to post teachers room-wise.',
     ]),
+    reappearChoice(),
     el('div', { class: 'small mb-2' }, `${withSeating} of ${overview.slots.length} session(s) have seating now.`),
     radio('all', 'Replace the seating of every session', true),
     radio('empty', 'Only sessions without seating (keep what is there)', false),
@@ -1459,6 +1464,32 @@ function renderAutoSeat() {
   }
 }
 
+// Re-appear papers: held separately (own centre, duties by hand), or seated along with the regular students.
+function reappearChoice() {
+  const n = overview.reappear_papers || { papers: 0, students: 0 };
+  if (!n.papers) return '';
+  const together = !!overview.roster.reappear_with_regular;
+  const name = `reappearMode_${cycleId}`;
+  const save = async (on) => {
+    try {
+      await apiSend('PUT', '/duties/settings', { cycle_id: cycleId, reappear_with_regular: on });
+      toast(on ? 'Re-appear students will be seated along with regular students. Allot the seating again.' : 'Re-appear papers are separate again. Allot the seating again.');
+    } catch (err) {
+      toast(errorMessage(err, 'Could not change this setting'), 'error');
+    }
+    await load();
+  };
+  const radio = (on, label) => el('div', { class: 'form-check' }, [
+    el('input', { type: 'radio', class: 'form-check-input', name, id: `${name}_${on ? 1 : 0}`, onchange: () => save(on), ...(on === together ? { checked: 'checked' } : {}), ...(isPublished() ? { disabled: 'disabled' } : {}) }),
+    el('label', { class: 'form-check-label small', for: `${name}_${on ? 1 : 0}` }, label),
+  ]);
+  return el('div', { class: 'border rounded p-2 mb-2' }, [
+    el('div', { class: 'small fw-semibold mb-1' }, `Re-appear papers (${n.papers} paper(s), ${n.students} students)`),
+    radio(false, 'Separate: own centre, invigilators assigned by hand (Re-appear tab)'),
+    radio(true, 'Along with regular: seated after the regular classes on the free seats, by the same rules'),
+  ]);
+}
+
 function showAllotResult(box, res, dryRun) {
   box.innerHTML = '';
   if (!res.sessions.length) {
@@ -1474,6 +1505,15 @@ function showAllotResult(box, res, dryRun) {
   if (split.length) {
     box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' },
       `${split.length} session(s) have a department in more than one centre, because no choice of centres was found that seats every department whole in the ticked rooms. Tick more rooms in one centre to keep them together.`));
+  }
+  const extra = res.sessions.reduce((n, x) => n + (x.reappear || 0), 0);
+  if (extra) box.appendChild(el('div', { class: 'small mb-2' }, `Including ${extra} re-appear student(s), along with the regular classes.`));
+  const clashes = res.sessions.filter((x) => (x.clashes || []).length);
+  if (clashes.length) {
+    box.appendChild(el('div', { class: 'alert alert-danger py-2 small mb-2' }, [
+      el('div', { class: 'fw-semibold' }, 'Students with two papers in the same session:'),
+      ...clashes.map((x) => el('div', {}, `${ddmmyyyy(x.exam_date)} ${x.time_slot_label}: ${x.clashes.join(', ')}`)),
+    ]));
   }
   const moved = res.sessions.filter((x) => (x.moved || []).length);
   box.appendChild(moved.length
@@ -1762,7 +1802,7 @@ async function renderRolls() {
   wrap.append(
     el('h3', { class: 'h6 fw-semibold mb-1' }, 'Roll lists'),
     el('p', { class: 'small text-muted mb-2' }, [
-      'One list per programme + semester, in roll order (a cell may hold a range like 25BOT001-25BOT045; electives can have a list per paper). ',
+      'One list per programme + semester, in roll order (a cell may hold a range like 25BOT001-25BOT045; electives can have a list per paper; for re-appear students give the Course Code and Exam Type = Re-appear). ',
       'Download the template: its Programmes sheet has the names to use. Uploading a programme again replaces its list.',
     ]),
     el('div', { class: 'd-flex flex-wrap gap-2 mb-2' }, [
@@ -1784,7 +1824,13 @@ async function renderRolls() {
           el('td', { class: 'small' }, Object.keys(p.paper_rolls).length ? `${p.rolls} + ${Object.entries(p.paper_rolls).map(([c, k]) => `${k} (${c})`).join(', ')}` : String(p.rolls)),
           el('td', {}, n === 0 ? el('span', { class: 'badge text-bg-light border' }, 'none') : p.complete ? el('span', { class: 'badge text-bg-success' }, 'ok') : el('span', { class: 'badge text-bg-warning' }, 'short')),
         ]);
-      })),
+      }).concat((rollSummary.reappear || []).map((p) => el('tr', {}, [
+        el('td', { class: 'small' }, [p.program, ' ', el('span', { class: 'chip chip-reappear' }, `Re-appear ${p.code}`)]),
+        el('td', { class: 'small' }, String(p.semester)),
+        el('td', { class: 'small' }, String(p.students)),
+        el('td', { class: 'small' }, String(p.rolls)),
+        el('td', {}, el('span', { class: `badge ${p.rolls === 0 ? 'text-bg-light border' : p.rolls >= p.students ? 'text-bg-success' : 'text-bg-warning'}` }, p.rolls === 0 ? 'none' : p.rolls >= p.students ? 'ok' : 'short')),
+      ])))),
     ])));
   } else {
     wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, 'No papers on the date sheet of this cycle yet.'));

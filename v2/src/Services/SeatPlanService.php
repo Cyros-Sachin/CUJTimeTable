@@ -122,6 +122,7 @@ class SeatPlanService
     }
 
     /**
+     * Re-appear students seated along with regular ones get sheets of their own.
      * One notice per room and seating: the sessions in which a room has the same students on the same seats are put together.
      *
      * @param list<array> $pages pages()
@@ -129,9 +130,25 @@ class SeatPlanService
      */
     public static function notices(array $pages): array
     {
-        $out = [];
+        // Re-appear students change from day to day: a sheet of their own, so that the classes keep one sheet for all days.
+        $split = [];
         foreach ($pages as $p) {
-            $key = $p['room'] . '|' . md5((string) json_encode([
+            $is = array_map(fn ($g) => DutyService::reappearParts($g['program']) !== null, $p['groups']);
+            foreach (array_unique($is) as $re) {
+                $q = $p;
+                $q['reappear'] = $re;
+                $q['groups'] = array_values(array_filter($p['groups'], fn ($i) => $is[$i] === $re, ARRAY_FILTER_USE_KEY));
+                $q['overflow'] = array_values(array_filter($p['overflow'], fn ($o) => $is[$o['g']] === $re));
+                foreach ($q['rows'] as &$row) {
+                    $row['cells'] = array_map(fn ($col) => array_map(fn ($cell) => $cell !== null && $is[$cell['g']] === $re ? $cell : null, $col), $row['cells']);
+                }
+                unset($row);
+                $split[] = $q;
+            }
+        }
+        $out = [];
+        foreach ($split as $p) {
+            $key = $p['room'] . '|' . (int) $p['reappear'] . '|' . md5((string) json_encode([
                 array_map(fn ($r) => array_map(fn ($col) => array_map(fn ($cell) => $cell['roll'] ?? null, $col), $r['cells']), $p['rows']),
                 array_column($p['overflow'], 'rolls'),
                 array_map(fn ($g) => [$g['program'], $g['semester']], $p['groups']),
@@ -139,14 +156,14 @@ class SeatPlanService
             $out[$key] ??= $p + ['sessions' => []];
             $out[$key]['sessions'][] = ['s' => $p['s'], 'day' => $p['day']];
         }
-        $sheets = array_count_values(array_column($out, 'room'));
+        $sheets = array_count_values(array_map(fn ($p) => $p['room'] . '|' . (int) $p['reappear'], $out));
         foreach ($out as &$p) {
-            $p['sheets'] = $sheets[$p['room']];
+            $p['sheets'] = $sheets[$p['room'] . '|' . (int) $p['reappear']];
         }
         unset($p);
         // Sheets of one room together, rooms in their usual order.
         $first = array_flip(array_values(array_unique(array_column($out, 'room'))));
-        usort($out, fn ($a, $b) => strnatcasecmp($a['centre'], $b['centre']) ?: $first[$a['room']] <=> $first[$b['room']]);
+        usort($out, fn ($a, $b) => strnatcasecmp($a['centre'], $b['centre']) ?: [$first[$a['room']], $a['reappear']] <=> [$first[$b['room']], $b['reappear']]);
         return $out;
     }
 
@@ -188,9 +205,13 @@ class SeatPlanService
             if (empty($s['has_seating'])) {
                 continue;
             }
-            $order[$si] = array_sum(array_column($s['rooms'], 'students'));
+            $order[$si] = 0;
             foreach ($s['rooms'] as $room) {
                 foreach (self::roomGroups($room) as $g) {
+                    if (DutyService::reappearParts($g['program'])) {
+                        continue;
+                    }
+                    $order[$si] += $g['students'];
                     foreach ($g['codes'] as $code) {
                         $papers[DutyService::programKey($g['program'], $g['semester'])][$si . '#' . strtoupper((string) $code)] = true;
                     }
@@ -207,23 +228,42 @@ class SeatPlanService
                 $plannerRoom = self::plannerRoom($room, $master[$label] ?? null);
                 $entries = [];
                 $keep = [];
+                $extra = [];    // re-appear groups: other students every day, drawn around the classes
                 foreach ($groups as $g => $grp) {
+                    if (DutyService::reappearParts($grp['program'])) {
+                        $extra[$g] = true;
+                    }
                     $class = DutyService::programKey($grp['program'], $grp['semester']);
                     $own = '=' . ($grp['program'] !== '' ? $class : '#' . $g);
                     // Several papers of one class in the room: who writes which is not known, so only the class itself is kept apart.
                     $today = count($grp['codes']) === 1 ? [$own, $si . '#' . strtoupper((string) $grp['codes'][0])] : [$own];
                     $entries[] = ['program' => $grp['program'], 'semester' => $grp['semester'], 'course_code' => '', 'student_count' => $grp['students'],
-                        'papers' => $grp['program'] !== '' ? array_merge([$own], array_keys($papers[$class] ?? [])) : $today, 'today' => $today];
+                        'papers' => $grp['program'] !== '' && !isset($extra[$g]) ? array_merge([$own], array_keys($papers[$class] ?? [])) : $today, 'today' => $today];
                     if ($grp['program'] !== '' && isset($homes[$class][$label])) {
                         $keep[$g] = $homes[$class][$label];
                     }
                 }
-                $drawn = SeatAllotter::drawRoom($entries, $plannerRoom, $keep);
+                // The classes alone first, so that their seats do not depend on who re-appears that day.
+                $regular = array_map(fn ($e, $g) => isset($extra[$g]) ? ['student_count' => 0] + $e : $e, $entries, array_keys($entries));
+                $drawn = SeatAllotter::drawRoom($regular, $plannerRoom, $keep);
+                if ($extra) {
+                    $keep = [];
+                    foreach ($drawn['rows'] as $r => $row) {
+                        foreach ($row['cols'] as $c => $col) {
+                            foreach ($col as $d => $g) {
+                                if ($g !== null) {
+                                    $keep[$g][] = [$r, $c, $d];
+                                }
+                            }
+                        }
+                    }
+                    $drawn = SeatAllotter::drawRoom($entries, $plannerRoom, $keep);
+                }
                 $cells = [];
                 foreach ($drawn['rows'] as $r => $row) {
                     foreach ($row['cols'] as $c => $col) {
                         foreach ($col as $d => $g) {
-                            if ($g !== null && $groups[$g]['program'] !== '') {
+                            if ($g !== null && !isset($extra[$g]) && $groups[$g]['program'] !== '') {
                                 $cells[DutyService::programKey($groups[$g]['program'], $groups[$g]['semester'])][] = [$r, $c, $d];
                             }
                         }
@@ -296,7 +336,9 @@ class SeatPlanService
         foreach ($groups as $i => $g) {
             $own = count($g['codes']) === 1 ? RollService::poolKey($g['program'], $g['semester'], $g['codes'][0]) : null;
             $poolOf[$i] = $own !== null && isset($pools[$own]) ? $own : RollService::poolKey($g['program'], $g['semester']);
-            if (count($g['codes']) > 1 && ($joined = self::joinedPool($pools, $g))) {
+            if ($re = DutyService::reappearParts($g['program'])) {
+                $poolOf[$i] = RollService::poolKey($re[0], $g['semester'], RollService::REAPPEAR . $re[1]);
+            } elseif (count($g['codes']) > 1 && ($joined = self::joinedPool($pools, $g))) {
                 $poolOf[$i] .= implode('+', $g['codes']);
                 $pools[$poolOf[$i]] = $joined;
             }
@@ -373,6 +415,9 @@ class SeatPlanService
     {
         if ($g['program'] === '') {
             return $g['codes'][0] ?? 'S';
+        }
+        if ($re = DutyService::reappearParts($g['program'])) {
+            return 'RE-' . $re[1];
         }
         $words = preg_split('/[\s.\-()]+/u', $g['program'], -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $out = '';

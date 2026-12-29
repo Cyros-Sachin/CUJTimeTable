@@ -160,9 +160,15 @@ Exam Cell only.
   in one centre (the same one every session where it fits); when the ticked rooms cannot take every
   department whole, whole classes are kept together first and the preview lists the split. Students of one
   paper never sit side by side at a desk unless a seat kept empty lies between them (a 3-seat desk used
-  as A _ C); re-appear sessions are not touched. Students that do not fit are
+  as A _ C); students that do not fit are
   listed per session. The result is the normal seating (same as uploading the seating Excel), so the
   *Seating template* download shows it for checking / editing, and the rotation posts teachers room-wise.
+
+- **Re-appear papers**, per exam cycle (Seating tab, `duty_rosters.reappear_with_regular`, migration 026): *Separate*
+  (default: own centre, duties by hand, not seated) or *Along with regular*: they join the ordinary session and are
+  seated after the regular classes on the free seats, by the same rules, without moving a regular student. In the
+  seating each paper is a programme "X (Re-appear CODE)". Their rolls are uploaded with Exam Type = Re-appear and the
+  Course Code; the preview lists students with two papers in one session. Seating notices give them sheets of their own.
 
 Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` (`db/migrations/022_exam_rooms.sql`).
 
@@ -177,8 +183,8 @@ Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` 
   session where it is used, the programme's full list skips those students for its other papers.
 - **Seating plan PDF**: a notice per room (`views/pdf/seat-notice.php`), landscape: title, centre, room,
   classes, ROW blocks with the roll number on every seat, and the room name in large letters. Sessions in
-  which the room has the same students on the same seats share one sheet; dates are printed only on
-  sheets of a single day or when a room has several sheets. Both PDFs are ordered by centre.
+  which the room has the same students on the same seats share one sheet; no dates are printed, only
+  the day number (Day II) on sheets of a single day or when a room has several sheets. Both PDFs are ordered by centre.
 - **Detailed PDF**: one page per room per session, the room drawn as in Admin > Rooms & Capacity
   (ROW blocks, a column per seat, a line per desk, front at the top) with the roll number on every
   seat, a colour + letter per programme, column totals, a table of programmes / papers / roll ranges

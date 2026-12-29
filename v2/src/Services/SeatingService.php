@@ -309,11 +309,14 @@ class SeatingService
         // Programmes must have a paper in that date + session (catches misspelt names).
         if ($hasPrograms) {
             $known = [];
-            $stmt = Db::conn()->prepare('SELECT DISTINCT e.exam_date, e.time_slot_id, p.name AS program, e.semester
+            $stmt = Db::conn()->prepare('SELECT DISTINCT e.exam_date, e.time_slot_id, p.name AS program, e.semester, e.exam_type, e.course_code
                 FROM exam_entries e JOIN programs p ON p.id = e.program_id WHERE e.exam_cycle_id = :c');
             $stmt->execute(['c' => $cycleId]);
             foreach ($stmt->fetchAll() as $e) {
                 $known[$e['exam_date'] . '|' . $e['time_slot_id']][DutyService::programKey((string) $e['program'], (int) $e['semester'])] = true;
+                if ($e['exam_type'] === 'REAPPEAR') {
+                    $known[$e['exam_date'] . '|' . $e['time_slot_id']][DutyService::programKey(DutyService::reappearName((string) $e['program'], (string) $e['course_code']), (int) $e['semester'])] = true;
+                }
             }
             foreach ($groups as $k => $g) {
                 foreach ($g['rooms'] as [$room, , , , $programs]) {

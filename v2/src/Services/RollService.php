@@ -16,11 +16,13 @@ use PhpOffice\PhpSpreadsheet\Style\Fill;
  * Roll lists of an exam cycle, for the roll-wise seating plan: one list per programme + semester
  * (optionally per paper, for electives), in roll order. Uploaded from Excel (Programme, Semester,
  * Roll No, optional Name and Course Code); a roll cell may hold a range "25BOT001-25BOT045".
- * Uploading a programme + semester replaces its list; other lists are kept.
+ * Uploading a programme + semester replaces its list; other lists are kept. Re-appear papers have lists of
+ * their own (Exam Type = Re-appear, Course Code required), stored with the code prefix REAPPEAR.
  */
 class RollService
 {
-    public const HEADERS = ['Programme', 'Semester', 'Roll No', 'Name', 'Course Code'];
+    public const HEADERS = ['Programme', 'Semester', 'Roll No', 'Name', 'Course Code', 'Exam Type'];
+    public const REAPPEAR = 'R:';
     private const MAX_ROWS = 20000;
     private const MAX_SIZE = 5 * 1024 * 1024;
     private const MAX_RANGE = 1000;
@@ -43,6 +45,57 @@ class RollService
             $code = strtoupper(trim((string) $r['course_code']));
             $out[$k]['codes'][$code] = (int) $r['students'];
             $out[$k]['students'] = max($out[$k]['students'], (int) $r['students']);
+        }
+        return $out;
+    }
+
+    /** Re-appear papers of the cycle: [programKey => {program, semester, codes[code => students]}]. */
+    public static function reappearPapers(int $cycleId): array
+    {
+        $stmt = Db::conn()->prepare(
+            "SELECT p.name AS program, e.semester, e.course_code, MAX(e.student_count) AS students
+             FROM exam_entries e JOIN programs p ON p.id = e.program_id
+             WHERE e.exam_cycle_id = :c AND e.exam_type = 'REAPPEAR'
+             GROUP BY p.name, e.semester, e.course_code ORDER BY p.name, e.semester, e.course_code"
+        );
+        $stmt->execute(['c' => $cycleId]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $r) {
+            $k = DutyService::programKey($r['program'], (int) $r['semester']);
+            $out[$k] ??= ['program' => trim((string) $r['program']), 'semester' => (int) $r['semester'], 'codes' => []];
+            $out[$k]['codes'][strtoupper(trim((string) $r['course_code']))] = (int) $r['students'];
+        }
+        return $out;
+    }
+
+    /**
+     * Students who write a regular and a re-appear paper in the same session, from the roll lists.
+     *
+     * @param array<string,list<array>> $regular session => exam entries
+     * @param array<string,list<array>> $extras  session => re-appear entries (program = DutyService::reappearName())
+     * @return array<string,list<string>> session => ["25BOT001 (IBOT1C01)", ...]
+     */
+    public static function clashes(int $cycleId, array $regular, array $extras): array
+    {
+        $pools = self::pools($cycleId);
+        $out = [];
+        foreach ($extras as $k => $list) {
+            $busy = [];
+            foreach ($regular[$k] ?? [] as $e) {
+                $own = $pools[self::poolKey($e['program'], (int) $e['semester'], $e['course_code'])] ?? $pools[self::poolKey($e['program'], (int) $e['semester'])] ?? [];
+                foreach ($own as $x) {
+                    $busy[strtoupper($x['roll'])] = true;
+                }
+            }
+            foreach ($list as $e) {
+                [$program, $code] = DutyService::reappearParts($e['program']);
+                foreach ($pools[self::poolKey($program, (int) $e['semester'], self::REAPPEAR . $code)] ?? [] as $x) {
+                    if (isset($busy[strtoupper($x['roll'])])) {
+                        $out[$k][] = $x['roll'] . ' (' . $code . ')';
+                    }
+                    $busy[strtoupper($x['roll'])] = true;       // two re-appear papers at once clash as well
+                }
+            }
         }
         return $out;
     }
@@ -81,19 +134,27 @@ class RollService
         }
         $rows = [];
         foreach ($progs as $k => $p) {
-            $c = $counts[$k] ?? [];
+            $c = array_filter($counts[$k] ?? [], fn ($code) => !str_starts_with((string) $code, self::REAPPEAR), ARRAY_FILTER_USE_KEY);
             $byCode = array_diff_key($c, ['' => true]);
             $rows[] = ['program' => $p['program'], 'semester' => $p['semester'], 'students' => $p['students'],
                 'codes' => array_keys($p['codes']), 'rolls' => $c[''] ?? 0, 'paper_rolls' => $byCode,
                 'complete' => ($c[''] ?? 0) >= $p['students'] || ($byCode && count(array_filter($p['codes'], fn ($n, $code) => ($byCode[$code] ?? ($c[''] ?? 0)) >= $n, ARRAY_FILTER_USE_BOTH)) === count($p['codes']))];
-            unset($counts[$k]);
+            $counts[$k] = array_diff_key($counts[$k] ?? [], $c);
         }
+        $reappear = [];
+        foreach (self::reappearPapers($cycleId) as $k => $p) {
+            foreach ($p['codes'] as $code => $n) {
+                $reappear[] = ['program' => $p['program'], 'semester' => $p['semester'], 'code' => (string) $code, 'students' => $n, 'rolls' => $counts[$k][self::REAPPEAR . $code] ?? 0];
+                unset($counts[$k][self::REAPPEAR . $code]);
+            }
+        }
+        $counts = array_filter($counts);
         // Lists for programmes no longer on the date sheet.
         $stale = [];
         foreach ($counts as $k => $c) {
             $stale[] = ['key' => $k, 'rolls' => array_sum($c)];
         }
-        return ['programmes' => $rows, 'total_rolls' => array_sum(array_map(fn ($r) => $r['rolls'] + array_sum($r['paper_rolls']), $rows)),
+        return ['programmes' => $rows, 'reappear' => $reappear, 'total_rolls' => array_sum(array_column($reappear, 'rolls')) + array_sum(array_map(fn ($r) => $r['rolls'] + array_sum($r['paper_rolls']), $rows)),
             'with_rolls' => count(array_filter($rows, fn ($r) => $r['rolls'] > 0 || $r['paper_rolls'])), 'stale' => $stale];
     }
 
@@ -136,10 +197,10 @@ class RollService
         $sheet->setTitle('Roll Numbers');
         foreach (self::HEADERS as $i => $h) {
             $sheet->setCellValue([$i + 1, 1], $h);
-            $sheet->getColumnDimensionByColumn($i + 1)->setWidth([40, 10, 26, 30, 14][$i]);
+            $sheet->getColumnDimensionByColumn($i + 1)->setWidth([40, 10, 26, 30, 14, 12][$i]);
         }
-        $sheet->getStyle('A1:E1')->getFont()->setBold(true);
-        $sheet->getStyle('A1:E1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFDCE5F5');
+        $sheet->getStyle('A1:F1')->getFont()->setBold(true);
+        $sheet->getStyle('A1:F1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFDCE5F5');
         // Existing lists, or one example line per programme.
         $pools = self::pools($cycleId);
         $r = 2;
@@ -150,6 +211,9 @@ class RollService
                     continue;
                 }
                 $code = substr($pk, strlen($k) + 1);
+                if (str_starts_with($code, self::REAPPEAR)) {
+                    continue;   // listed below
+                }
                 foreach ($list as $x) {
                     $sheet->setCellValue([1, $r], $p['program']);
                     $sheet->setCellValue([2, $r], $p['semester']);
@@ -166,6 +230,23 @@ class RollService
                 $sheet->setCellValueExplicit([3, $r], 'e.g. 25ABC001-25ABC0' . str_pad((string) min(99, max(1, $p['students'])), 2, '0', STR_PAD_LEFT), DataType::TYPE_STRING);
                 $sheet->getStyle('A' . $r . ':E' . $r)->getFont()->getColor()->setARGB('FF9CA3AF');
                 $r++;
+            }
+        }
+        foreach (self::reappearPapers($cycleId) as $p) {
+            foreach ($p['codes'] as $code => $n) {
+                $list = $pools[self::poolKey($p['program'], $p['semester'], self::REAPPEAR . $code)] ?? [];
+                foreach ($list ?: [['roll' => "e.g. one row per student ({$n})", 'name' => null]] as $x) {
+                    $sheet->setCellValue([1, $r], $p['program']);
+                    $sheet->setCellValue([2, $r], $p['semester']);
+                    $sheet->setCellValueExplicit([3, $r], $x['roll'], DataType::TYPE_STRING);
+                    $sheet->setCellValue([4, $r], $x['name']);
+                    $sheet->setCellValueExplicit([5, $r], (string) $code, DataType::TYPE_STRING);
+                    $sheet->setCellValue([6, $r], 'Re-appear');
+                    if (!$list) {
+                        $sheet->getStyle('A' . $r . ':F' . $r)->getFont()->getColor()->setARGB('FF9CA3AF');
+                    }
+                    $r++;
+                }
             }
         }
         $sheet->freezePane('A2');
@@ -188,6 +269,7 @@ class RollService
             'Programme must be written as on the Programmes sheet (the names of the date sheet); Semester as a number.',
             'Rows are kept in the order given: the seating plan seats each programme in this roll order, room after room.',
             'Course Code (optional): only for electives, when not every student of the programme + semester writes the paper. Rows with a code are used for that paper; rows without a code for every other paper.',
+            'Exam Type (optional): blank = Regular. Re-appear = the students re-appearing in the paper given in Course Code (required for them).',
             'Uploading replaces the lists of the programmes + semesters in the file; other programmes keep their lists.',
             'The grey example rows are ignored (a roll starting "e.g." is skipped).',
         ] as $i => $line) {
@@ -232,6 +314,7 @@ class RollService
                 $key = match (true) {
                     $h === '' => null,
                     (bool) preg_match('/roll|enrol/', $h) => 'roll',
+                    (bool) preg_match('/type|re-?appear/', $h) => 'type',
                     (bool) preg_match('/course|paper|code/', $h) => 'code',
                     (bool) preg_match('/programme|program|course\s*name|class/', $h) => 'program',
                     (bool) preg_match('/sem/', $h) => 'semester',
@@ -252,6 +335,7 @@ class RollService
         }
 
         $progs = self::programmes($cycleId);
+        $rePapers = self::reappearPapers($cycleId);
         $errors = [];
         $warnings = [];
         $lists = [];      // poolKey => {program, semester, code, rolls[roll => name]}
@@ -276,26 +360,35 @@ class RollService
             }
             $sem = (int) $sm[1];
             $pk = DutyService::programKey($program, $sem);
-            if (!isset($progs[$pk])) {
-                $errors[] = ['row' => $r, 'field' => 'program', 'message' => "\"{$program}\" semester {$sem} has no papers in this exam cycle (see the Programmes sheet of the template for the names)"];
+            $isRe = (bool) preg_match('/re-?\s*appear|back/i', $get('type'));
+            $from = $isRe ? $rePapers : $progs;
+            if (!isset($from[$pk])) {
+                $errors[] = ['row' => $r, 'field' => 'program', 'message' => "\"{$program}\" semester {$sem} has no " . ($isRe ? 're-appear ' : '') . "papers in this exam cycle (see the Programmes sheet of the template for the names)"];
                 continue;
             }
             $code = strtoupper($get('code'));
-            if ($code !== '' && !isset($progs[$pk]['codes'][$code])) {
-                $errors[] = ['row' => $r, 'field' => 'code', 'message' => "{$code} is not a paper of {$progs[$pk]['program']} semester {$sem} in this cycle"];
+            if ($isRe && $code === '') {
+                $errors[] = ['row' => $r, 'field' => 'code', 'message' => 'Course Code is required for a re-appear student'];
+                continue;
+            }
+            if ($code !== '' && !isset($from[$pk]['codes'][$code])) {
+                $errors[] = ['row' => $r, 'field' => 'code', 'message' => "{$code} is not a " . ($isRe ? 're-appear ' : '') . "paper of {$from[$pk]['program']} semester {$sem} in this cycle"];
                 continue;
             }
             $rolls = self::expandRange($rollRaw) ?? [$rollRaw];
             $name = $get('name');
+            if ($isRe) {
+                $code = self::REAPPEAR . $code;
+            }
             $key = $pk . '|' . $code;
-            $lists[$key] ??= ['program' => $progs[$pk]['program'], 'semester' => $sem, 'code' => $code, 'rolls' => []];
+            $lists[$key] ??= ['re' => $isRe, 'program' => $from[$pk]['program'], 'semester' => $sem, 'code' => $code, 'rolls' => []];
             foreach ($rolls as $roll) {
                 if (mb_strlen($roll) > 40) {
                     $errors[] = ['row' => $r, 'field' => 'roll', 'message' => 'Roll No may have 40 characters'];
                     continue 2;
                 }
                 if (isset($lists[$key]['rolls'][$roll])) {
-                    $warnings[] = ['row' => $r, 'message' => "{$roll} is listed twice for {$progs[$pk]['program']} semester {$sem}: kept once"];
+                    $warnings[] = ['row' => $r, 'message' => "{$roll} is listed twice for {$from[$pk]['program']} semester {$sem}: kept once"];
                     continue;
                 }
                 $lists[$key]['rolls'][$roll] = count($rolls) === 1 && $name !== '' ? mb_substr($name, 0, 120) : null;
@@ -308,21 +401,22 @@ class RollService
             throw new HttpException(422, 'UPLOAD_INVALID', 'No roll numbers in the file', ['rows' => []]);
         }
         foreach ($lists as $l) {
-            $need = $l['code'] !== '' ? $progs[DutyService::programKey($l['program'], $l['semester'])]['codes'][$l['code']] : $progs[DutyService::programKey($l['program'], $l['semester'])]['students'];
+            $need = $l['re'] ? $rePapers[DutyService::programKey($l['program'], $l['semester'])]['codes'][substr($l['code'], strlen(self::REAPPEAR))] : ($l['code'] !== '' ? $progs[DutyService::programKey($l['program'], $l['semester'])]['codes'][$l['code']] : $progs[DutyService::programKey($l['program'], $l['semester'])]['students']);
             if (count($l['rolls']) < $need) {
-                $warnings[] = ['row' => null, 'message' => "{$l['program']} semester {$l['semester']}" . ($l['code'] !== '' ? " ({$l['code']})" : '') . ': ' . count($l['rolls']) . " rolls for {$need} students on the date sheet; the rest are printed as serial numbers"];
+                $warnings[] = ['row' => null, 'message' => "{$l['program']} semester {$l['semester']}" . ($l['code'] !== '' ? ' (' . ($l['re'] ? 're-appear ' . substr($l['code'], strlen(self::REAPPEAR)) : $l['code']) . ')' : '') . ': ' . count($l['rolls']) . " rolls for {$need} students on the date sheet; the rest are printed as serial numbers"];
             }
         }
 
         $replaced = 0;
         $run = function (PDO $pdo) use ($cycleId, $lists, &$replaced): void {
-            $del = $pdo->prepare('DELETE FROM exam_roll_numbers WHERE exam_cycle_id = :c AND program = :p AND semester = :s');
+            $del = $pdo->prepare('DELETE FROM exam_roll_numbers WHERE exam_cycle_id = :c AND program = :p AND semester = :s AND (course_code LIKE :re) = :is');
             $ins = $pdo->prepare('INSERT INTO exam_roll_numbers (exam_cycle_id, program, semester, course_code, roll_no, student_name, seq) VALUES (:c, :p, :s, :code, :roll, :name, :seq)');
             $done = [];
             foreach ($lists as $l) {
-                $pk = DutyService::programKey($l['program'], $l['semester']);
+                // Regular and re-appear lists are replaced independently.
+                $pk = DutyService::programKey($l['program'], $l['semester']) . '|' . (int) $l['re'];
                 if (!isset($done[$pk])) {
-                    $del->execute(['c' => $cycleId, 'p' => $l['program'], 's' => $l['semester']]);
+                    $del->execute(['c' => $cycleId, 'p' => $l['program'], 's' => $l['semester'], 're' => self::REAPPEAR . '%', 'is' => (int) $l['re']]);
                     $replaced += $del->rowCount();
                     $done[$pk] = true;
                 }

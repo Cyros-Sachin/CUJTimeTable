@@ -1013,6 +1013,22 @@ class RoomService
             $entries[$e['exam_date'] . '|' . (int) $e['time_slot_id']][] = $e;
         }
 
+        // Re-appear papers seated along with the regular ones: one group per paper.
+        $extras = [];
+        if ($roster['reappear_with_regular']) {
+            $stmt = $pdo->prepare(
+                "SELECT e.exam_date, e.time_slot_id, e.course_code, e.semester, e.student_count, p.name AS program, d.name AS department
+                 FROM exam_entries e JOIN programs p ON p.id = e.program_id JOIN departments d ON d.id = p.department_id
+                 WHERE e.exam_cycle_id = :c AND e.exam_type = 'REAPPEAR'
+                 ORDER BY e.exam_date, e.time_slot_id, p.name, e.semester, e.course_code"
+            );
+            $stmt->execute(['c' => $cycleId]);
+            foreach ($stmt->fetchAll() as $e) {
+                $extras[$e['exam_date'] . '|' . (int) $e['time_slot_id']][] = ['program' => DutyService::reappearName($e['program'], $e['course_code'])] + $e;
+            }
+        }
+        $clashes = $extras ? RollService::clashes($cycleId, $entries, $extras) : [];
+
         $seating = [];
         $sessions = [];
         $kept = 0;
@@ -1030,7 +1046,7 @@ class RoomService
         }
         // Sessions kept as they are: their classes keep the seats they have there.
         $homes = $todo && count($todo) < count($all) ? SeatPlanService::homes(DutyService::overview($cycleId), $rooms) : [];
-        $plans = SeatAllotter::planCycle($all, $todo, $rooms, $homes);
+        $plans = SeatAllotter::planCycle($all, $todo, $rooms, $homes, $extras);
         foreach ($slots as $k => $slot) {
             $key = $slot['exam_date'] . '|' . $slot['time_slot_id'];
             if ($mode === 'empty' && isset($hasSeating[$key])) {
@@ -1046,6 +1062,7 @@ class RoomService
                 'registered' => $slot['total_students'], 'seated' => $seated, 'unseated' => $unseated,
                 'rooms' => count($plan['rooms']), 'capacity' => array_sum(array_column($rooms, 'capacity')),
                 'unseated_groups' => $plan['unseated'], 'split' => $plan['split'], 'moved' => $plan['moved'],
+                'reappear' => array_sum(array_column($extras[$key] ?? [], 'student_count')), 'clashes' => $clashes[$key] ?? [],
             ];
             $totalRooms += count($plan['rooms']);
             $seatedAll += $seated;

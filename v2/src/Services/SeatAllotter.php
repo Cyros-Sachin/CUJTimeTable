@@ -16,6 +16,8 @@ namespace App\Services;
  * - All students of a department sit in one centre. Centres are tried in room order; a department
  *   already placed in an earlier session keeps its centre when it fits. Only when the ticked rooms
  *   cannot take every department whole is one split, by whole classes first; planSession() reports it.
+ * - Re-appear students seated along with regular ones ($extras) come last, on the seats left free, by the same
+ *   rules; the regular classes do not move for them.
  * - Students of one paper never sit side by side at a desk (a seat kept empty separates them).
  */
 class SeatAllotter
@@ -30,9 +32,10 @@ class SeatAllotter
      * @param list<string> $todo   session keys to plan
      * @param list<array>  $rooms  chosen rooms, in fill order
      * @param array<string,list<array{0:int,1:int,2:int,3:int}>> $homes seats classes already have (sessions kept as they are): class => [room index, row, seat, desk]
+     * @param array<string,list<array>> $extras session key => entries seated after the classes, for that session only
      * @return array<string,array> session key => planSession() result + 'moved': classes not in their usual rooms
      */
-    public static function planCycle(array $sessions, array $todo, array $rooms, array $homes = []): array
+    public static function planCycle(array $sessions, array $todo, array $rooms, array $homes = [], array $extras = []): array
     {
         $classes = [];
         $papers = [];       // class => papers of the whole cycle
@@ -80,9 +83,29 @@ class SeatAllotter
                     $homes[$key] = $cells;
                 }
             }
-            $out[$k] = $plan;
+            $out[$k] = !empty($extras[$k]) ? self::addExtras($plan, $day, self::classes($extras[$k], (string) $k), $rooms, $prefer) : $plan;
         }
         return $out;
+    }
+
+    /** Seat $extras on the free seats of a finished plan. */
+    private static function addExtras(array $plan, array $day, array $extras, array $rooms, array $prefer): array
+    {
+        $new = self::planSession(array_merge($day, $extras), $rooms, $prefer, $plan['cells'], true);
+        // The classes keep their place in each room's list (the drawing follows it); extras go behind them.
+        $before = array_column($plan['rooms'], 4, 0);
+        foreach ($new['rooms'] as &$room) {
+            $list = [];
+            foreach (array_merge($before[$room[0]] ?? [], $room[4]) as $p) {
+                $list[self::classKey($p)] ??= $p;
+            }
+            foreach ($room[4] as $p) {
+                $list[self::classKey($p)]['students'] = $p['students'];
+            }
+            $room[4] = array_values($list);
+        }
+        unset($room);
+        return ['moved' => $plan['moved']] + $new;
     }
 
     /** Entries of a session joined per class (programme + semester); `papers` are the session's papers of the class. */
@@ -119,10 +142,11 @@ class SeatAllotter
      * @param list<array> $rooms   chosen rooms, in fill order
      * @param array<string,string> $prefer department => centre key of earlier sessions
      * @param array<string,list<array>> $homes seats classes keep, see planCycle()
+     * @param bool $settled the seats in $homes are a finished plan: keep them all, and fill the rooms in use with the most free seats first
      * @return array{rooms:list<array>, unseated:list<array>, split:list<array>, centres:array<string,string>, cells:array<string,list<array>>}
      *   rooms: seating specs for DutyService::replaceSeating(); cells: class => [room index, row, seat, desk]
      */
-    public static function planSession(array $entries, array $rooms, array $prefer = [], array $homes = []): array
+    public static function planSession(array $entries, array $rooms, array $prefer = [], array $homes = [], bool $settled = false): array
     {
         $groups = self::groups($entries);
         // Classes that already have seats keep them; only the others (and extra students) are placed below.
@@ -136,7 +160,7 @@ class SeatAllotter
         foreach ($byRoom as $g => $list) {
             $try = $fixed;
             foreach ($list as $ri => $cells) {
-                $try[$ri] = isset($rooms[$ri]) ? self::hold($groups, $rooms[$ri], $try[$ri] ?? [], $g, $cells) : null;
+                $try[$ri] = isset($rooms[$ri]) ? self::hold($groups, $rooms[$ri], $try[$ri] ?? [], $g, $cells, !$settled) : null;
                 if ($try[$ri] === null) {
                     continue 2;     // the seats are gone, or beside someone with the same paper today
                 }
@@ -151,6 +175,12 @@ class SeatAllotter
         $byCentre = [];     // centre key => room indexes
         foreach ($rooms as $ri => $r) {
             $byCentre[self::centreKey($r)][] = $ri;
+        }
+        if ($settled) {
+            foreach ($byCentre as &$ris) {
+                usort($ris, fn ($a, $b) => [empty($fixed[$a]), -self::free($rooms[$a]), $a] <=> [empty($fixed[$b]), -self::free($rooms[$b]), $b]);
+            }
+            unset($ris);
         }
         $assign = count($byCentre) > 1 ? self::assignCentres($groups, $rooms, $byCentre, $prefer)
             : ['whole' => [array_key_first($byCentre) => array_keys($groups)], 'rest' => []];
@@ -286,13 +316,13 @@ class SeatAllotter
     {
         $cycle = self::groups($entries);
         $best = null;
-        $try = function (array $groups, array $order, array $fixed = [], bool $spread = false) use (&$best, $room): bool {
+        $try = function (array $groups, array $order, array $fixed = [], bool $spread = false, ?int $later = null) use (&$best, $room): bool {
             $left = array_column($groups, 'n');
             foreach ($fixed as $cell) {
                 $left[$cell[3]]--;
             }
             $started = [];
-            $cells = $spread ? self::spreadRoom($groups, $room, $left) : self::fillRoom($groups, ['taken' => $fixed] + $room, $order, $left, $started);
+            $cells = $spread ? self::spreadRoom($groups, $room, $left) : self::fillRoom($groups, ['taken' => $fixed] + $room, $order, $left, $started, $later);
             if ($best === null || array_sum($left) < array_sum($best[1])) {
                 $best = [array_merge($fixed, $cells), $left];
             }
@@ -304,6 +334,14 @@ class SeatAllotter
         }
         $today = array_map(fn ($g) => ['papers' => $g['today']] + $g, $cycle);
         $done = $try($cycle, array_keys($cycle), $fixed) || $try($today, array_keys($cycle), $fixed);
+        if (!$done && $fixed) {
+            // Keep the usual seats while any order of the others fits around them.
+            foreach (self::orders($today, array_keys($today)) as $order) {
+                if ($done = $try($today, $order, $fixed) || $try($today, $order, $fixed, false, 0)) {
+                    break;
+                }
+            }
+        }
         // The saved order (it repeats the allotment), then orders that suit a seating made by hand.
         foreach ($done ? [] : [$cycle, $today] as $groups) {
             foreach (array_merge([array_keys($groups)], self::orders($groups, array_keys($groups))) as $order) {
@@ -347,7 +385,7 @@ class SeatAllotter
     }
 
     /** Add the seats of $g to the seats held in a room; null when one is not there, is taken, or is beside the same paper today. */
-    private static function hold(array $groups, array $room, array $held, int $g, array $cells): ?array
+    private static function hold(array $groups, array $room, array $held, int $g, array $cells, bool $check = true): ?array
     {
         $block = [];
         foreach (self::seats($room) as [$r, $s, $d, $b]) {
@@ -365,7 +403,7 @@ class SeatAllotter
                 return null;
             }
             foreach ($used[$block[$k]] ?? [] as $h) {
-                if (array_intersect($groups[$h]['today'], $groups[$g]['today'])) {
+                if ($check && array_intersect($groups[$h]['today'], $groups[$g]['today'])) {
                     return null;
                 }
             }

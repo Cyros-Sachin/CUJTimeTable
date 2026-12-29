@@ -98,6 +98,7 @@ class DutyService
         'per_room_large' => ['int', 'min:1', 'max:10'],
         'exclude_own_department' => ['bool'],
         'reappear_centre' => ['string', 'max:60'],
+        'reappear_with_regular' => ['bool'],
     ];
 
     /**
@@ -185,6 +186,7 @@ class DutyService
         $r['max_reserve_per_person'] = (int) ($r['max_reserve_per_person'] ?? 1);   // migration 015 (0 = no limit)
         $rc = trim((string) ($r['reappear_centre'] ?? ''));                              // migration 018
         $r['reappear_centre'] = $rc !== '' ? $rc : null;
+        $r['reappear_with_regular'] = (int) ($r['reappear_with_regular'] ?? 0);           // migration 026
         $r['rotation_departments'] = self::parseDepartmentList($r['rotation_departments'] ?? null); // migration 021
         foreach (self::RAISE_COLUMNS as $col) {
             $r[$col] = (int) ($r[$col] ?? 0);
@@ -261,12 +263,16 @@ class DutyService
     public static function examSlots(int $cycleId, ?PDO $pdo = null, string $examType = 'REGULAR'): array
     {
         $pdo ??= Db::conn();
+        $together = self::reappearWithRegular($cycleId, $pdo);
+        if ($together && $examType === 'REAPPEAR') {
+            return [];      // seated with the regular papers: part of the ordinary sessions
+        }
         $stmt = $pdo->prepare(
             'SELECT e.exam_date, e.time_slot_id, t.label AS time_slot_label, t.start_time, t.end_time,
                     COUNT(*) AS paper_count, SUM(e.student_count) AS total_students,
                     GROUP_CONCAT(DISTINCT e.department_id) AS department_ids
              FROM exam_entries e JOIN time_slots t ON t.id = e.time_slot_id
-             WHERE e.exam_cycle_id = :c AND e.exam_type = :t
+             WHERE e.exam_cycle_id = :c AND (e.exam_type = :t OR ' . ($together ? '1' : '0') . ' = 1)
              GROUP BY e.exam_date, e.time_slot_id, t.label, t.start_time, t.end_time
              ORDER BY e.exam_date, t.start_time'
         );
@@ -280,6 +286,30 @@ class DutyService
             $out[self::key($s['exam_date'], $s['time_slot_id'])] = $s;
         }
         return $out;
+    }
+
+    /** Are the re-appear students of this cycle seated along with the regular ones? (Duties > Seating) */
+    public static function reappearWithRegular(int $cycleId, ?PDO $pdo = null): bool
+    {
+        $pdo ??= Db::conn();
+        if (!self::hasColumn($pdo, 'duty_rosters', 'reappear_with_regular')) {
+            return false;
+        }
+        $stmt = $pdo->prepare('SELECT reappear_with_regular FROM duty_rosters WHERE exam_cycle_id = :c');
+        $stmt->execute(['c' => $cycleId]);
+        return (int) $stmt->fetchColumn() === 1;
+    }
+
+    /** Name in the seating of the students re-appearing in one paper: "M.Sc. Botany (Re-appear IBOT1C01)". */
+    public static function reappearName(string $program, string $code): string
+    {
+        return trim($program) . ' (Re-appear ' . strtoupper(trim($code)) . ')';
+    }
+
+    /** @return array{0:string,1:string}|null programme and paper of a reappearName(); null for a regular programme */
+    public static function reappearParts(string $name): ?array
+    {
+        return preg_match('/^(.+) \(Re-appear (.+)\)$/iu', trim($name), $m) ? [$m[1], strtoupper($m[2])] : null;
     }
 
     /** Invigilators for a slot without seating: max(minimum, ceil(students / ratio)). */
@@ -643,6 +673,14 @@ class DutyService
         return $out;
     }
 
+    /** @return array{papers:int, students:int} re-appear papers on the date sheet of the cycle */
+    private static function reappearCount(int $cycleId, PDO $pdo): array
+    {
+        $stmt = $pdo->prepare("SELECT COUNT(*) AS papers, COALESCE(SUM(student_count), 0) AS students FROM exam_entries WHERE exam_cycle_id = :c AND exam_type = 'REAPPEAR'");
+        $stmt->execute(['c' => $cycleId]);
+        return array_map('intval', $stmt->fetch());
+    }
+
     /** True once migration 016 (duty_assignments.is_reappear) has run. */
     private static function hasReappearColumn(PDO $pdo): bool
     {
@@ -663,12 +701,15 @@ class DutyService
         $stmt->execute(['c' => $cycleId]);
         $out = [];
         $reappear = [];
+        $together = self::reappearWithRegular($cycleId, $pdo);
         foreach ($stmt->fetchAll() as $e) {
             $k = self::key($e['exam_date'], (int) $e['time_slot_id']);
             $code = strtoupper($e['course_code']);
             $out[$k][$code] ??= ['name' => (string) $e['course_name'], 'groups' => []];
             $group = ['program' => trim((string) ($e['program'] ?? '')), 'semester' => $e['semester'] !== null ? (int) $e['semester'] : null];
-            if ($e['exam_type'] === 'REAPPEAR') {
+            if ($e['exam_type'] === 'REAPPEAR' && $together) {
+                $out[$k][$code]['groups'][] = ['program' => self::reappearName($group['program'], $code)] + $group;
+            } elseif ($e['exam_type'] === 'REAPPEAR') {
                 if (!in_array($group, $reappear[$k][$code] ?? [], true)) {
                     $reappear[$k][$code][] = $group;
                 }
@@ -826,11 +867,14 @@ class DutyService
         $byKey = [];
         $orphans = [];
         $reappearBy = [];
+        $reappearKept = 0;
         foreach ($assignments as $a) {
             $k = self::key($a['exam_date'], $a['time_slot_id']);
             if ($a['is_reappear']) {
                 if (isset($reappear[$k])) {
                     $reappearBy[$k][] = $a;
+                } elseif ($roster['reappear_with_regular'] && isset($slots[$k])) {
+                    $reappearKept++;    // assigned by hand before re-appear was put along with regular
                 } else {
                     $orphans[] = $a;
                 }
@@ -1030,6 +1074,8 @@ class DutyService
             'slots' => $outSlots,
             'orphans' => $orphans,
             'reappear' => $reappearOut,
+            'reappear_kept' => $reappearKept,
+            'reappear_papers' => self::reappearCount($cycleId, $pdo),
             'staff_load' => $load,
             'centre_deputies' => $centreList,
             'superintendent' => $supdt,
@@ -1047,6 +1093,9 @@ class DutyService
             self::assertEditable($roster);
             if (!$data) {
                 throw new HttpException(400, 'BAD_REQUEST', 'No settings to update');
+            }
+            if (array_key_exists('reappear_with_regular', $data) && !self::hasColumn($pdo, 'duty_rosters', 'reappear_with_regular')) {
+                throw new HttpException(409, 'MIGRATION_NEEDED', 'The database update for this setting has not run yet (migration 026). Restart the app container.');
             }
             $sets = implode(', ', array_map(fn ($f) => "{$f} = :{$f}", array_keys($data)));
             // A changed limit starts again without the previous generation's auto-raise.
