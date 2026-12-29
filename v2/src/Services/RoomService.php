@@ -1063,7 +1063,7 @@ class RoomService
                 'registered' => $slot['total_students'], 'seated' => $seated, 'unseated' => $unseated,
                 'rooms' => count($plan['rooms']), 'capacity' => array_sum(array_column($rooms, 'capacity')),
                 'unseated_groups' => $plan['unseated'], 'split' => $plan['split'], 'moved' => $plan['moved'],
-                'reappear' => array_sum(array_column($extras[$key] ?? [], 'student_count')), 'clashes' => $clashes[$key] ?? [], 'reseated' => $plan['reseated'],
+                'reappear' => array_sum(array_map(fn ($e) => max((int) $e['student_count'], count($rolls[$key][DutyService::programKey($e['program'], (int) $e['semester'])] ?? [])), $extras[$key] ?? [])), 'clashes' => $clashes[$key] ?? [], 'reseated' => $plan['reseated'],
                 'no_roll' => array_sum(array_map(fn ($e) => max(0, (int) $e['student_count'] - count($rolls[$key][DutyService::programKey($e['program'], (int) $e['semester'])] ?? [])), $extras[$key] ?? [])),
             ];
             $totalRooms += count($plan['rooms']);

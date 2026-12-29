@@ -17,7 +17,8 @@ use PhpOffice\PhpSpreadsheet\Style\Fill;
  * (optionally per paper, for electives), in roll order. Uploaded from Excel (Programme, Semester,
  * Roll No, optional Name and Course Code); a roll cell may hold a range "25BOT001-25BOT045".
  * Uploading a programme + semester replaces its list; other lists are kept. Re-appear papers have lists of
- * their own (Exam Type = Re-appear, Course Code required), stored with the code prefix REAPPEAR.
+ * their own (Exam Type = Re-appear), stored with the code prefix REAPPEAR; without a Course Code the students are
+ * seated for every re-appear paper of the programme + semester (see pools()).
  */
 class RollService
 {
@@ -116,9 +117,10 @@ class RollService
 
     /**
      * Roll lists keyed "programKey|CODE" ('' code = whole programme + semester), each a list of
-     * ['roll' => ..., 'name' => ...] in roll order.
+     * ['roll' => ..., 'name' => ...] in roll order. With $spread, re-appear students listed without a paper are
+     * put on the list of every re-appear paper of their programme + semester (one paper per session).
      */
-    public static function pools(int $cycleId): array
+    public static function pools(int $cycleId, bool $spread = true): array
     {
         $stmt = Db::conn()->prepare('SELECT program, semester, course_code, roll_no, student_name FROM exam_roll_numbers
             WHERE exam_cycle_id = :c ORDER BY program, semester, course_code, seq');
@@ -127,7 +129,53 @@ class RollService
         foreach ($stmt->fetchAll() as $r) {
             $out[self::poolKey($r['program'], (int) $r['semester'], (string) $r['course_code'])][] = ['roll' => $r['roll_no'], 'name' => $r['student_name']];
         }
-        return $out;
+        return $spread ? self::spreadReappear($cycleId, $out) : $out;
+    }
+
+    private static function spreadReappear(int $cycleId, array $pools): array
+    {
+        if (!array_filter(array_keys($pools), fn ($k) => str_ends_with((string) $k, '|' . self::REAPPEAR))) {
+            return $pools;
+        }
+        $stmt = Db::conn()->prepare(
+            "SELECT p.name AS program, e.semester, e.course_code, MIN(CONCAT(e.exam_date, '|', e.time_slot_id)) AS session, MAX(e.student_count) AS students
+             FROM exam_entries e JOIN programs p ON p.id = e.program_id
+             WHERE e.exam_cycle_id = :c AND e.exam_type = 'REAPPEAR'
+             GROUP BY p.name, e.semester, e.course_code ORDER BY p.name, e.semester, e.course_code"
+        );
+        $stmt->execute(['c' => $cycleId]);
+        $sessions = [];     // list without a paper => session => poolKey of the paper => students on the date sheet
+        foreach ($stmt->fetchAll() as $r) {
+            $all = self::poolKey($r['program'], (int) $r['semester'], self::REAPPEAR);
+            if (isset($pools[$all])) {
+                $sessions[$all][$r['session']][self::poolKey($r['program'], (int) $r['semester'], self::REAPPEAR . trim((string) $r['course_code']))] = (int) $r['students'];
+            }
+        }
+        foreach ($sessions as $all => $list) {
+            foreach ($list as $papers) {
+                $there = [];
+                foreach ($papers as $key => $n) {
+                    foreach ($pools[$key] ?? [] as $x) {
+                        $there[strtoupper($x['roll'])] = true;
+                    }
+                }
+                foreach ($pools[$all] as $x) {
+                    if (isset($there[strtoupper($x['roll'])])) {
+                        continue;
+                    }
+                    // Papers at the same time: a student writes one of them, so fill them up one after the other.
+                    $to = array_key_first($papers);
+                    foreach ($papers as $key => $n) {
+                        if (count($pools[$key] ?? []) < $n) {
+                            $to = $key;
+                            break;
+                        }
+                    }
+                    $pools[$to][] = $x;
+                }
+            }
+        }
+        return $pools;
     }
 
     public static function poolKey(string $program, int $semester, string $code = ''): string
@@ -156,9 +204,13 @@ class RollService
             $counts[$k] = array_diff_key($counts[$k] ?? [], $c);
         }
         $reappear = [];
+        $reRolls = 0;
         foreach (self::reappearPapers($cycleId) as $k => $p) {
+            $all = $counts[$k][self::REAPPEAR] ?? 0;
+            $reRolls += array_sum(array_filter($counts[$k] ?? [], fn ($code) => str_starts_with((string) $code, self::REAPPEAR), ARRAY_FILTER_USE_KEY));
+            unset($counts[$k][self::REAPPEAR]);
             foreach ($p['codes'] as $code => $n) {
-                $reappear[] = ['program' => $p['program'], 'semester' => $p['semester'], 'code' => (string) $code, 'students' => $n, 'rolls' => $counts[$k][self::REAPPEAR . $code] ?? 0];
+                $reappear[] = ['program' => $p['program'], 'semester' => $p['semester'], 'code' => (string) $code, 'students' => $n, 'rolls' => ($counts[$k][self::REAPPEAR . $code] ?? 0) + $all];
                 unset($counts[$k][self::REAPPEAR . $code]);
             }
         }
@@ -168,7 +220,7 @@ class RollService
         foreach ($counts as $k => $c) {
             $stale[] = ['key' => $k, 'rolls' => array_sum($c)];
         }
-        return ['programmes' => $rows, 'reappear' => $reappear, 'total_rolls' => array_sum(array_column($reappear, 'rolls')) + array_sum(array_map(fn ($r) => $r['rolls'] + array_sum($r['paper_rolls']), $rows)),
+        return ['programmes' => $rows, 'reappear' => $reappear, 'total_rolls' => $reRolls + array_sum(array_map(fn ($r) => $r['rolls'] + array_sum($r['paper_rolls']), $rows)),
             'with_rolls' => count(array_filter($rows, fn ($r) => $r['rolls'] > 0 || $r['paper_rolls'])), 'stale' => $stale];
     }
 
@@ -216,7 +268,7 @@ class RollService
         $sheet->getStyle('A1:F1')->getFont()->setBold(true);
         $sheet->getStyle('A1:F1')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setARGB('FFDCE5F5');
         // Existing lists, or one example line per programme.
-        $pools = self::pools($cycleId);
+        $pools = self::pools($cycleId, false);
         $r = 2;
         foreach ($progs as $k => $p) {
             $listed = false;
@@ -247,20 +299,25 @@ class RollService
             }
         }
         foreach (self::reappearPapers($cycleId) as $p) {
-            foreach ($p['codes'] as $code => $n) {
-                $list = $pools[self::poolKey($p['program'], $p['semester'], self::REAPPEAR . $code)] ?? [];
-                foreach ($list ?: [['roll' => "e.g. one row per student ({$n})", 'name' => null]] as $x) {
-                    $sheet->setCellValue([1, $r], $p['program']);
-                    $sheet->setCellValue([2, $r], $p['semester']);
-                    $sheet->setCellValueExplicit([3, $r], $x['roll'], DataType::TYPE_STRING);
-                    $sheet->setCellValue([4, $r], $x['name']);
-                    $sheet->setCellValueExplicit([5, $r], (string) $code, DataType::TYPE_STRING);
-                    $sheet->setCellValue([6, $r], 'Re-appear');
-                    if (!$list) {
-                        $sheet->getStyle('A' . $r . ':F' . $r)->getFont()->getColor()->setARGB('FF9CA3AF');
-                    }
-                    $r++;
+            $rows = [];     // [roll, name, code]
+            foreach (array_merge([''], array_keys($p['codes'])) as $code) {
+                foreach ($pools[self::poolKey($p['program'], $p['semester'], self::REAPPEAR . $code)] ?? [] as $x) {
+                    $rows[] = [$x['roll'], $x['name'], (string) $code];
                 }
+            }
+            foreach ($rows ?: [['e.g. one row per re-appear student', null, '']] as [$roll, $name, $code]) {
+                $sheet->setCellValue([1, $r], $p['program']);
+                $sheet->setCellValue([2, $r], $p['semester']);
+                $sheet->setCellValueExplicit([3, $r], $roll, DataType::TYPE_STRING);
+                $sheet->setCellValue([4, $r], $name);
+                if ($code !== '') {
+                    $sheet->setCellValueExplicit([5, $r], $code, DataType::TYPE_STRING);
+                }
+                $sheet->setCellValue([6, $r], 'Re-appear');
+                if (!$rows) {
+                    $sheet->getStyle('A' . $r . ':F' . $r)->getFont()->getColor()->setARGB('FF9CA3AF');
+                }
+                $r++;
             }
         }
         $sheet->freezePane('A2');
@@ -283,7 +340,7 @@ class RollService
             'Programme must be written as on the Programmes sheet (the names of the date sheet); Semester as a number.',
             'Rows are kept in the order given: the seating plan seats each programme in this roll order, room after room.',
             'Course Code (optional): only for electives, when not every student of the programme + semester writes the paper. Rows with a code are used for that paper; rows without a code for every other paper.',
-            'Exam Type (optional): blank = Regular. Re-appear = the students re-appearing in the paper given in Course Code (required for them).',
+            'Exam Type (optional): blank = Regular. Re-appear = the student gets one seat for all re-appear papers of the programme + semester; one row per student, no Course Code needed. (A code, or several with a comma, limits the seat to those papers.)',
             'Uploading replaces the lists of the programmes + semesters in the file; other programmes keep their lists.',
             'The grey example rows are ignored (a roll starting "e.g." is skipped).',
         ] as $i => $line) {
@@ -381,31 +438,35 @@ class RollService
                 continue;
             }
             $code = strtoupper($get('code'));
-            if ($isRe && $code === '') {
-                $errors[] = ['row' => $r, 'field' => 'code', 'message' => 'Course Code is required for a re-appear student'];
-                continue;
-            }
-            if ($code !== '' && !isset($from[$pk]['codes'][$code])) {
-                $errors[] = ['row' => $r, 'field' => 'code', 'message' => "{$code} is not a " . ($isRe ? 're-appear ' : '') . "paper of {$from[$pk]['program']} semester {$sem} in this cycle"];
+            $papers = array_map('strval', array_keys($from[$pk]['codes']));
+            // One row may name several papers: "BMNC1C01, BECE1C02".
+            $codes = $code === '' || in_array($code, $papers, true) ? [$code] : array_values(array_unique(preg_split('/[\s,;\/&+]+/', $code, -1, PREG_SPLIT_NO_EMPTY)));
+            $wrong = $codes === [''] ? [] : array_diff($codes, $papers);
+            if ($wrong || !$codes) {
+                $errors[] = ['row' => $r, 'field' => 'code', 'message' => ($wrong ? implode(', ', $wrong) : $code) . ' is not a ' . ($isRe ? 're-appear ' : '') . "paper of {$from[$pk]['program']} semester {$sem} in this cycle. Its " . ($isRe ? 're-appear ' : '') . 'papers: ' . implode(', ', $papers)];
                 continue;
             }
             $rolls = self::expandRange($rollRaw) ?? [$rollRaw];
             $name = $get('name');
-            if ($isRe) {
-                $code = self::REAPPEAR . $code;
-            }
-            $key = $pk . '|' . $code;
-            $lists[$key] ??= ['re' => $isRe, 'program' => $from[$pk]['program'], 'semester' => $sem, 'code' => $code, 'rolls' => []];
             foreach ($rolls as $roll) {
                 if (mb_strlen($roll) > 40) {
                     $errors[] = ['row' => $r, 'field' => 'roll', 'message' => 'Roll No may have 40 characters'];
                     continue 2;
                 }
-                if (isset($lists[$key]['rolls'][$roll])) {
-                    $warnings[] = ['row' => $r, 'message' => "{$roll} is listed twice for {$from[$pk]['program']} semester {$sem}: kept once"];
-                    continue;
+            }
+            foreach ($codes as $code) {
+                if ($isRe) {
+                    $code = self::REAPPEAR . $code;
                 }
-                $lists[$key]['rolls'][$roll] = count($rolls) === 1 && $name !== '' ? mb_substr($name, 0, 120) : null;
+                $key = $pk . '|' . $code;
+                $lists[$key] ??= ['re' => $isRe, 'program' => $from[$pk]['program'], 'semester' => $sem, 'code' => $code, 'rolls' => []];
+                foreach ($rolls as $roll) {
+                    if (array_key_exists($roll, $lists[$key]['rolls'])) {
+                        $warnings[] = ['row' => $r, 'message' => "{$roll} is listed twice for {$from[$pk]['program']} semester {$sem}: kept once"];
+                        continue;
+                    }
+                    $lists[$key]['rolls'][$roll] = count($rolls) === 1 && $name !== '' ? mb_substr($name, 0, 120) : null;
+                }
             }
         }
         if ($errors) {
@@ -415,9 +476,11 @@ class RollService
             throw new HttpException(422, 'UPLOAD_INVALID', 'No roll numbers in the file', ['rows' => []]);
         }
         foreach ($lists as $l) {
-            $need = $l['re'] ? $rePapers[DutyService::programKey($l['program'], $l['semester'])]['codes'][substr($l['code'], strlen(self::REAPPEAR))] : ($l['code'] !== '' ? $progs[DutyService::programKey($l['program'], $l['semester'])]['codes'][$l['code']] : $progs[DutyService::programKey($l['program'], $l['semester'])]['students']);
+            $code = $l['re'] ? substr($l['code'], strlen(self::REAPPEAR)) : $l['code'];
+            $on = ($l['re'] ? $rePapers : $progs)[DutyService::programKey($l['program'], $l['semester'])]['codes'];
+            $need = $code !== '' ? $on[$code] : max($on);
             if (count($l['rolls']) < $need) {
-                $warnings[] = ['row' => null, 'message' => "{$l['program']} semester {$l['semester']}" . ($l['code'] !== '' ? ' (' . ($l['re'] ? 're-appear ' . substr($l['code'], strlen(self::REAPPEAR)) : $l['code']) . ')' : '') . ': ' . count($l['rolls']) . " rolls for {$need} students on the date sheet; the rest are printed as serial numbers"];
+                $warnings[] = ['row' => null, 'message' => "{$l['program']} semester {$l['semester']}" . ($l['code'] !== '' ? ' (' . trim(($l['re'] ? 're-appear ' : '') . $code) . ')' : '') . ': ' . count($l['rolls']) . " rolls for {$need} students on the date sheet; the rest are printed as serial numbers"];
             }
         }
 

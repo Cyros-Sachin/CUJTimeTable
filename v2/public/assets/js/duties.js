@@ -1520,7 +1520,7 @@ function showAllotResult(box, res, dryRun) {
   const clashes = res.sessions.filter((x) => (x.clashes || []).length);
   if (clashes.length) {
     box.appendChild(el('div', { class: 'alert alert-danger py-2 small mb-2' }, [
-      el('div', { class: 'fw-semibold' }, 'Students with two papers in the same session:'),
+      el('div', { class: 'fw-semibold' }, 'Re-appear students who also have another paper in the same session (ignore those who do not write the re-appear paper shown):'),
       ...clashes.map((x) => el('div', {}, `${ddmmyyyy(x.exam_date)} ${x.time_slot_label}: ${x.clashes.join(', ')}`)),
     ]));
   }
@@ -1811,7 +1811,7 @@ async function renderRolls() {
   wrap.append(
     el('h3', { class: 'h6 fw-semibold mb-1' }, 'Roll lists'),
     el('p', { class: 'small text-muted mb-2' }, [
-      'One list per programme + semester, in roll order (a cell may hold a range like 25BOT001-25BOT045; electives can have a list per paper; for re-appear students give the Course Code and Exam Type = Re-appear). ',
+      'One list per programme + semester, in roll order (a cell may hold a range like 25BOT001-25BOT045; electives can have a list per paper; for re-appear students write Exam Type = Re-appear, no Course Code needed). ',
       'Download the template: its Programmes sheet has the names to use. Uploading a programme again replaces its list.',
     ]),
     el('div', { class: 'd-flex flex-wrap gap-2 mb-2' }, [

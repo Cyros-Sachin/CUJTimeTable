@@ -167,8 +167,8 @@ Exam Cell only.
 - **Re-appear papers**, per exam cycle (Seating tab, `duty_rosters.reappear_with_regular`, migration 026): *Separate*
   (default: own centre, duties by hand, not seated) or *Along with regular*: they join the ordinary session and are
   seated after the regular classes on the free seats, by the same rules, without moving a regular student. In the
-  seating each paper is a programme "X (Re-appear CODE)". Their rolls are uploaded with Exam Type = Re-appear and the
-  Course Code; the preview lists students with two papers in one session. A re-appear student (by roll number, so upload the lists before allotting)
+  seating each paper is a programme "X (Re-appear CODE)". Their rolls are uploaded with Exam Type = Re-appear;
+  without a Course Code the student is seated for every re-appear paper of the programme + semester; the preview lists students with two papers in one session. A re-appear student (by roll number, so upload the lists before allotting)
   keeps one seat for all papers. Seating notices give them sheets of their own. The seats are saved in
   `duty_rooms.seat_map` (migration 027).
 
