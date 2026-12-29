@@ -1419,7 +1419,8 @@ function renderAutoSeat() {
     el('h3', { class: 'h6 fw-semibold mb-1' }, 'Automatic seating allotment'),
     el('p', { class: 'small text-muted mb-2' }, [
       'Seats every regular session of the date sheet in the ticked rooms, in the room-list order. ',
-      'Students of one paper get at most one seat per desk (two when a seat is kept empty between them), so two papers sit side by side; a programme carries on into the next room before a new one starts. ',
+      'A class is seated continuously, room after room, until it is over; all students of a department sit in one centre. ',
+      'Students of one paper never sit side by side at a desk: the seats between them stay empty or go to another paper. ',
       'Re-appear sessions are not touched. The result is the normal seating: check or adjust it with the ',
       el('b', {}, 'Seating template'), ' download on the Duty chart tab, then regenerate the rotation to post teachers room-wise.',
     ]),
@@ -1468,7 +1469,12 @@ function showAllotResult(box, res, dryRun) {
     res.unseated ? `, ${res.unseated} not seated: tick more rooms (or rooms with more desks) and allot again.` : '.',
     res.kept ? ` ${res.kept} session(s) with seating kept.` : '',
   ]));
-  const rows = res.sessions.map((x) => el('tr', { class: x.unseated ? 'table-warning' : '' }, [
+  const split = res.sessions.filter((x) => (x.split || []).length);
+  if (split.length) {
+    box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' },
+      `${split.length} session(s) have a department in more than one centre, because no choice of centres was found that seats every department whole in the ticked rooms. Tick more rooms in one centre to keep them together.`));
+  }
+  const rows = res.sessions.map((x) => el('tr', { class: x.unseated || (x.split || []).length ? 'table-warning' : '' }, [
     el('td', { class: 'text-nowrap' }, ddmmyyyy(x.exam_date)),
     el('td', { class: 'text-nowrap' }, x.time_slot_label),
     el('td', {}, String(x.registered)),
@@ -1476,9 +1482,10 @@ function showAllotResult(box, res, dryRun) {
     el('td', {}, String(x.rooms)),
     el('td', { class: 'small' }, x.unseated ? [el('b', {}, String(x.unseated)), el('div', { class: 'text-muted' },
       x.unseated_groups.map((g) => `${g.program} (Sem ${g.semester}) ${g.course_code}: ${g.students}`).join('; '))] : '—'),
+    el('td', { class: 'small' }, (x.split || []).length ? x.split.map((d) => el('div', {}, `${d.department}: ${d.centres.map((k) => `${k.centre} ${k.students}`).join(', ')}`)) : '—'),
   ]));
   box.appendChild(el('div', { class: 'table-scroll', style: 'max-height: 420px; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Date', 'Session', 'Registered', 'Seated', 'Rooms', 'Not seated'].map((h) => el('th', {}, h)))),
+    el('thead', {}, el('tr', {}, ['Date', 'Session', 'Registered', 'Seated', 'Rooms', 'Not seated', 'Split between centres'].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows),
   ])));
 }

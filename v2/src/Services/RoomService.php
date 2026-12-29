@@ -15,10 +15,9 @@ use PhpOffice\PhpSpreadsheet\Style\Fill;
  * Seating capacity inside the app: the master list of examination rooms (Admin > Rooms & Capacity),
  * the rooms chosen for each exam cycle, and the automatic seating allotment that fills them.
  *
- * Allotment rule (as in the Exam Branch's seating plans): students of one paper never share a desk,
- * so papers sit side by side ("Row 1 / Row 2"), unless a seat kept empty lies between them (a 3-seat
- * desk used as A _ C). A room holds at most paperLimit() students of any one paper. Rooms are filled in the master-list order; a group that has started
- * carries on into the next room before a new group is begun, so each programme stays together.
+ * The allotment itself (who sits where) is SeatAllotter: a class is seated continuously until it is
+ * over, a department stays in one centre, and students of one paper never sit side by side at a desk
+ * (a seat kept empty in between separates them), so a room holds at most paperLimit() of one paper.
  */
 class RoomService
 {
@@ -1003,8 +1002,8 @@ class RoomService
         }
 
         $stmt = $pdo->prepare(
-            "SELECT e.exam_date, e.time_slot_id, e.course_code, e.semester, e.student_count, p.name AS program
-             FROM exam_entries e JOIN programs p ON p.id = e.program_id
+            "SELECT e.exam_date, e.time_slot_id, e.course_code, e.semester, e.student_count, p.name AS program, d.name AS department
+             FROM exam_entries e JOIN programs p ON p.id = e.program_id JOIN departments d ON d.id = p.department_id
              WHERE e.exam_cycle_id = :c AND e.exam_type = 'REGULAR'
              ORDER BY e.exam_date, e.time_slot_id, p.name, e.semester, e.course_code"
         );
@@ -1020,13 +1019,15 @@ class RoomService
         $totalRooms = 0;
         $seatedAll = 0;
         $unseatedAll = 0;
+        $centres = [];
         foreach ($slots as $k => $slot) {
             $key = $slot['exam_date'] . '|' . $slot['time_slot_id'];
             if ($mode === 'empty' && isset($hasSeating[$key])) {
                 $kept++;
                 continue;
             }
-            $plan = self::planSession($entries[$key] ?? [], $rooms);
+            $plan = SeatAllotter::planSession($entries[$key] ?? [], $rooms, $centres);
+            $centres += $plan['centres'];   // a department keeps its centre in the later sessions
             $seating[] = ['exam_date' => $slot['exam_date'], 'time_slot_id' => $slot['time_slot_id'], 'rooms' => $plan['rooms']];
             $seated = array_sum(array_column($plan['rooms'], 1));
             $unseated = array_sum(array_column($plan['unseated'], 'students'));
@@ -1034,7 +1035,7 @@ class RoomService
                 'exam_date' => $slot['exam_date'], 'time_slot_label' => $slot['time_slot_label'],
                 'registered' => $slot['total_students'], 'seated' => $seated, 'unseated' => $unseated,
                 'rooms' => count($plan['rooms']), 'capacity' => array_sum(array_column($rooms, 'capacity')),
-                'unseated_groups' => $plan['unseated'],
+                'unseated_groups' => $plan['unseated'], 'split' => $plan['split'],
             ];
             $totalRooms += count($plan['rooms']);
             $seatedAll += $seated;
@@ -1045,126 +1046,5 @@ class RoomService
         }
         return ['sessions' => $sessions, 'allotted' => count($seating), 'kept' => $kept, 'rooms' => $totalRooms,
             'seated' => $seatedAll, 'unseated' => $unseatedAll, 'saved' => !$dryRun && (bool) $seating];
-    }
-
-    /**
-     * Seat one session, desk by desk. Each date-sheet entry (programme + semester + paper) is a group.
-     * Rooms are filled in order; in a room the desk rows are filled front to back, row after row, and
-     * every seat position of a desk (seat A, seat B, ...) keeps its group running down the column, as
-     * in the Exam Branch's plans. A desk never gets two students of the same paper, unless
-     * a seat kept empty (seatMask() or picked by hand) lies between them. When a seat's group
-     * runs out (or would repeat a paper on the desk), the group already started goes first, then the
-     * largest group left.
-     *
-     * Each room comes back as the seating spec DutyService::replaceSeating() takes, plus the seat map
-     * at index 6: ['groups' => [{program, semester, code}], 'rows' => [{desks, seats, cols: [[group
-     * index per desk, or null], one list per seat]}]].
-     *
-     * @param list<array> $entries exam_entries rows of the session
-     * @param list<array> $rooms   chosen rooms, in fill order
-     * @return array{rooms:list<array>, unseated:list<array{program:string,semester:int,course_code:string,students:int}>}
-     */
-    public static function planSession(array $entries, array $rooms): array
-    {
-        $groups = [];
-        foreach ($entries as $i => $e) {
-            $code = strtoupper(trim((string) $e['course_code']));
-            $groups[] = ['program' => trim((string) $e['program']), 'semester' => (int) $e['semester'], 'code' => $code,
-                'paper' => $code !== '' ? $code : '#' . $i, 'left' => (int) $e['student_count'], 'started' => false];
-        }
-        // Largest groups first; ties keep the date-sheet order.
-        $idx = array_keys($groups);
-        usort($idx, fn ($a, $b) => [$groups[$b]['left'], $a] <=> [$groups[$a]['left'], $b]);
-
-        $pick = static function (array $used, array $current, int $seat) use (&$groups, $idx): ?int {
-            $elsewhere = array_flip(array_filter($current, fn ($g, $s) => $g !== null && $s !== $seat, ARRAY_FILTER_USE_BOTH));
-            // 1. a group already started, 2. the largest new group; both kept out of other seat columns
-            // (a group in two columns would keep meeting itself on a desk). 3. anything that fits.
-            foreach ([[true, true], [false, true], [null, false]] as [$wantStarted, $avoidElsewhere]) {
-                foreach ($idx as $i) {
-                    $g = $groups[$i];
-                    if ($g['left'] <= 0 || isset($used[$g['paper']])) {
-                        continue;
-                    }
-                    if ($wantStarted !== null && $g['started'] !== $wantStarted) {
-                        continue;
-                    }
-                    if ($avoidElsewhere && isset($elsewhere[$i])) {
-                        continue;
-                    }
-                    return $i;
-                }
-            }
-            return null;
-        };
-
-        $out = [];
-        foreach ($rooms as $room) {
-            if (!array_filter($groups, fn ($g) => $g['left'] > 0)) {
-                break;
-            }
-            $current = [];   // seat position => group index running down that column
-            $placed = [];    // group index => students in this room
-            $map = [];       // group index => index in this room's seat map
-            $rowsOut = [];
-            $roomRows = self::seatRows($room);
-            // A room to take fewer students than its seats uses only some seats of each desk.
-            $mask = self::roomMask($room);
-            foreach ($roomRows as $ri => [$desks, $seats]) {
-                $cols = array_fill(0, $seats, array_fill(0, $desks, null));
-                for ($d = 0; $d < $desks; $d++) {
-                    $used = [];
-                    $prev = null;
-                    foreach ($mask !== null ? $mask[$ri][$d] : range(0, $seats - 1) as $s) {
-                        if ($prev !== null && $s > $prev + 1) {
-                            $used = [];   // an empty seat in between: the same paper may sit here again
-                        }
-                        $prev = $s;
-                        $g = $current[$s] ?? null;
-                        if ($g === null || $groups[$g]['left'] <= 0 || isset($used[$groups[$g]['paper']])) {
-                            $g = $pick($used, $current, $s);
-                            $current[$s] = $g;
-                        }
-                        if ($g === null) {
-                            continue;
-                        }
-                        $groups[$g]['left']--;
-                        $groups[$g]['started'] = $groups[$g]['left'] > 0;
-                        $used[$groups[$g]['paper']] = true;
-                        $placed[$g] = ($placed[$g] ?? 0) + 1;
-                        $map[$g] ??= count($map);
-                        $cols[$s][$d] = $map[$g];
-                    }
-                }
-                $rowsOut[] = ['desks' => $desks, 'seats' => $seats, 'cols' => $cols];
-            }
-            if (!$placed) {
-                continue;
-            }
-            $programs = [];
-            $codes = [];
-            $seatGroups = [];
-            foreach ($map as $g => $m) {
-                $grp = $groups[$g];
-                $seatGroups[$m] = ['program' => $grp['program'], 'semester' => $grp['semester'], 'code' => $grp['code']];
-                $pk = DutyService::programKey($grp['program'], $grp['semester']);
-                $programs[$pk] ??= ['program' => $grp['program'], 'semester' => $grp['semester'], 'students' => 0];
-                $programs[$pk]['students'] += $placed[$g];
-                // Only codes the seating can store as they are (combined "A / B" codes are left out).
-                if ($grp['code'] !== '' && DutyService::splitCodes($grp['code']) === [$grp['code']]) {
-                    $codes[$grp['code']] = true;
-                }
-            }
-            ksort($seatGroups);
-            $out[] = [$room['label'], array_sum($placed), implode(', ', array_keys($codes)), $room['centre'], array_values($programs),
-                (string) ($room['floor'] ?? ''), ['groups' => array_values($seatGroups), 'rows' => $rowsOut]];
-        }
-        $unseated = [];
-        foreach ($groups as $g) {
-            if ($g['left'] > 0) {
-                $unseated[] = ['program' => $g['program'], 'semester' => $g['semester'], 'course_code' => $g['code'], 'students' => $g['left']];
-            }
-        }
-        return ['rooms' => $out, 'unseated' => $unseated];
     }
 }

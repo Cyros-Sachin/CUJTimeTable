@@ -153,10 +153,12 @@ Exam Cell only.
   capacity = the seats picked; cleared when the rows change; *Back to automatic* undoes it).
 - **Invigilation Duties > Seating** tab, per exam cycle: tick the rooms to use (by centre or one by one) and
   save, then **Preview** / **Allot & save seating** (every session, or only sessions without seating).
-  Rules: rooms are filled desk by desk along their rows; each seat position (seat A, seat B, ...) keeps
-  its programme running down the column and into the next row, and a desk never gets two students of
-  the same paper unless a seat kept empty lies between them, e.g. a 3-seat desk used as A _ C (so 3- and 4-seat desks are filled only as far as different papers allow); rooms are
-  filled in order and a programme carries on into the next room before a new one starts; re-appear sessions are not touched. Students that do not fit are
+  Rules (`SeatAllotter`): a class is seated continuously, seat after seat and room after room, until it is
+  over; another class starts only then, or on seats the class cannot use. All students of a department sit
+  in one centre (the same one every session where it fits); when the ticked rooms cannot take every
+  department whole, whole classes are kept together first and the preview lists the split. Students of one
+  paper never sit side by side at a desk unless a seat kept empty lies between them (a 3-seat desk used
+  as A _ C); re-appear sessions are not touched. Students that do not fit are
   listed per session. The result is the normal seating (same as uploading the seating Excel), so the
   *Seating template* download shows it for checking / editing, and the rotation posts teachers room-wise.
 
@@ -175,8 +177,8 @@ Tables: `exam_rooms` (desk rows in `layout`, migration 023), `exam_cycle_rooms` 
   (ROW blocks, a column per seat, a line per desk, front at the top) with the roll number on every
   seat, a colour + letter per programme, column totals, a table of programmes / papers / roll ranges
   with an *Absent* column, and invigilator signature lines. Choose date, session, centre or room.
-  Seat columns are filled one after another (seat A down every row, then B, ...), largest programme
-  first, so a paper never meets itself on a desk (except across a seat kept empty); each programme's list runs on from room to room in
+  Seats are filled as in the allotment, class after class;
+  each programme's list runs on from room to room in
   the session's room order. Without a list (or when it runs out) a seat shows a serial number such as
   `MAHIN1-03`. Rooms not in Admin > Rooms & Capacity are drawn one seat per desk, ten desks a row.
   Rooms with more than 9 seat columns print landscape.

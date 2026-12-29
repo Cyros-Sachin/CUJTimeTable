@@ -10,8 +10,8 @@ namespace App\Services;
  * every seat.
  *
  * Built from the saved seating of each session (who sits in which room, however it was made) and
- * the room's desk rows from Admin > Rooms & Capacity: the room is filled desk by desk with the same
- * rules as the automatic allotment (RoomService::planSession), then roll numbers are given out down
+ * the room's desk rows from Admin > Rooms & Capacity: the room is filled with the same
+ * rules as the automatic allotment (SeatAllotter::drawRoom), then roll numbers are given out down
  * each seat column, row after row. Each programme's roll list is used in order across the rooms of
  * the session, so the first room of a programme gets its first rolls. Without a roll list the seat
  * shows the programme's serial number.
@@ -141,33 +141,7 @@ class SeatPlanService
             $paper = count($g['codes']) === 1 ? $g['codes'][0] : 'G' . $i . ':' . DutyService::programKey($g['program'], $g['semester']);
             $entries[] = ['program' => $g['program'] !== '' ? $g['program'] : '#' . $i, 'semester' => $g['semester'], 'course_code' => $paper, 'student_count' => $g['students']];
         }
-        // First choice: seat columns filled one after another (column A down every row, then B, ...),
-        // largest programme first. A paper with no more students than the room's desks then never
-        // meets itself on a desk. If that does not fit everyone, the allotment's own desk-by-desk rule.
-        $roomRows = RoomService::seatRows($plannerRoom);
-        $mask = RoomService::roomMask($plannerRoom);
-        [$seqMap, $seqLeft] = self::columnFill($roomRows, $mask, $entries);
-        $toGroup = [];
-        if (!$seqLeft) {
-            $seatMap = $seqMap;
-            $plan = ['unseated' => []];
-            foreach ($entries as $i => $e) {
-                $toGroup[$i] = $i;
-            }
-        } else {
-            $plan = RoomService::planSession($entries, [$plannerRoom]);
-            $spec = $plan['rooms'][0] ?? null;
-            $seatMap = $spec[6] ?? ['groups' => [], 'rows' => array_map(fn ($r) => ['desks' => $r[0], 'seats' => $r[1], 'cols' => array_fill(0, $r[1], array_fill(0, $r[0], null))], $roomRows)];
-            // Seat-map group index -> our group index.
-            foreach ($seatMap['groups'] as $mi => $mg) {
-                foreach ($entries as $i => $e) {
-                    if ($e['program'] === $mg['program'] && $e['semester'] === $mg['semester'] && strtoupper($e['course_code']) === $mg['code']) {
-                        $toGroup[$mi] = $i;
-                        break;
-                    }
-                }
-            }
-        }
+        $drawn = SeatAllotter::drawRoom($entries, $plannerRoom);
         // Roll list of each group: the paper's own list (electives), else the programme's.
         $poolOf = [];
         foreach ($groups as $i => $g) {
@@ -199,15 +173,14 @@ class SeatPlanService
         };
         // Rolls down each seat column, row after row.
         $rowsOut = [];
-        foreach ($seatMap['rows'] as $row) {
+        foreach ($drawn['rows'] as $row) {
             $cells = array_fill(0, $row['seats'], array_fill(0, $row['desks'], null));
             for ($c = 0; $c < $row['seats']; $c++) {
                 for ($d = 0; $d < $row['desks']; $d++) {
-                    $mi = $row['cols'][$c][$d];
-                    if ($mi === null || !isset($toGroup[$mi])) {
+                    $gi = $row['cols'][$c][$d];
+                    if ($gi === null) {
                         continue;
                     }
-                    $gi = $toGroup[$mi];
                     $cells[$c][$d] = ['roll' => $take($gi), 'g' => $gi];
                 }
             }
@@ -215,16 +188,13 @@ class SeatPlanService
         }
         // Students the room could not show (seated beyond its seats, or one paper more than its desks).
         $overflow = [];
-        foreach ($plan['unseated'] as $u) {
-            foreach ($entries as $i => $e) {
-                if ($e['program'] === $u['program'] && $e['semester'] === $u['semester'] && strtoupper($e['course_code']) === $u['course_code']) {
-                    $list = [];
-                    for ($k = 0; $k < $u['students']; $k++) {
-                        $list[] = $take($i);
-                    }
-                    $overflow[] = ['g' => $i, 'rolls' => $list];
-                    break;
+        foreach ($drawn['left'] as $gi => $n) {
+            if ($n > 0) {
+                $list = [];
+                for ($k = 0; $k < $n; $k++) {
+                    $list[] = $take($gi);
                 }
+                $overflow[] = ['g' => $gi, 'rolls' => $list];
             }
         }
         foreach ($legend as &$l) {
@@ -238,63 +208,6 @@ class SeatPlanService
             'seats' => array_sum(array_map(fn ($r) => $r['desks'] * $r['seats'], $rowsOut)),
             'columns' => array_sum(array_column($rowsOut, 'seats')),
         ];
-    }
-
-    /**
-     * Fill the seats column by column (seat A of every desk, row after row, then seat B, ...) with the
-     * groups largest first. Returns [seat map rows, true when someone was left out or a desk got the
-     * same paper twice without a seat kept empty in between] (the caller then uses the desk-by-desk rule instead).
-     */
-    private static function columnFill(array $rows, ?array $mask, array $entries): array
-    {
-        $order = array_keys($entries);
-        usort($order, fn ($a, $b) => [$entries[$b]['student_count'], $a] <=> [$entries[$a]['student_count'], $b]);
-        $queue = [];
-        foreach ($order as $i) {
-            for ($k = 0; $k < (int) $entries[$i]['student_count']; $k++) {
-                $queue[] = $i;
-            }
-        }
-        $out = [];
-        foreach ($rows as [$desks, $seats]) {
-            $out[] = ['desks' => $desks, 'seats' => $seats, 'cols' => array_fill(0, $seats, array_fill(0, $desks, null))];
-        }
-        $maxSeats = $rows ? max(array_column($rows, 1)) : 0;
-        $q = 0;
-        for ($c = 0; $c < $maxSeats && $q < count($queue); $c++) {
-            foreach ($rows as $ri => [$desks, $seats]) {
-                if ($c >= $seats) {
-                    continue;
-                }
-                for ($d = 0; $d < $desks && $q < count($queue); $d++) {
-                    if ($mask !== null && !in_array($c, $mask[$ri][$d] ?? [], true)) {
-                        continue;
-                    }
-                    $out[$ri]['cols'][$c][$d] = $queue[$q++];
-                }
-            }
-        }
-        $bad = $q < count($queue);
-        foreach ($out as $ri => $row) {
-            for ($d = 0; $d < $row['desks'] && !$bad; $d++) {
-                $papers = [];
-                foreach ($row['cols'] as $c => $col) {
-                    if ($mask !== null && !in_array($c, $mask[$ri][$d] ?? [], true)) {
-                        $papers = [];   // seat kept empty: the same paper may sit beyond it
-                        continue;
-                    }
-                    if ($col[$d] === null) {
-                        continue;
-                    }
-                    $paper = strtoupper((string) $entries[$col[$d]]['course_code']);
-                    if (isset($papers[$paper])) {
-                        $bad = true;
-                    }
-                    $papers[$paper] = true;
-                }
-            }
-        }
-        return [['groups' => [], 'rows' => $out], $bad];
     }
 
     public static function tag(int $i): string
