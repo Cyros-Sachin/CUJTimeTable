@@ -374,7 +374,8 @@ class RollService
         }
         $highest = min($sheet->getHighestDataRow(), self::MAX_ROWS + 10);
         $lastCol = min(\PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($sheet->getHighestDataColumn()), 20);
-        $cell = static fn (int $c, int $r): string => trim((string) preg_replace('/\s+/u', ' ', (string) $sheet->getCell([$c, $r])->getValue()));
+        // A text formula (="24BECCS39", as some exports write roll numbers) is read as the text itself.
+        $cell = static fn (int $c, int $r): string => trim((string) preg_replace(['/^\s*=\s*"([^"]*)"\s*$/u', '/\s+/u'], ['$1', ' '], (string) $sheet->getCell([$c, $r])->getValue()));
 
         $map = null;
         $headerRow = 0;
