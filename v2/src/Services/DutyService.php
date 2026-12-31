@@ -1044,6 +1044,8 @@ class DutyService
                 'designation' => $s['designation'], 'email' => $s['email'], 'phone' => $s['phone'],
                 'department_name' => $s['department_name'], 'is_active' => (int) $s['is_active'],
                 'max_duties' => self::maxDuties($s['designation'], $roster),
+                // In the departments chosen in Rotation settings (0 = no department; none chosen = everyone).
+                'in_rotation' => $roster['rotation_departments'] === null || in_array((int) ($s['department_id'] ?? 0), $roster['rotation_departments'], true),
                 'invigilator' => 0, 'reserve' => 0, 'total' => 0, 'duties' => [],
                 'deputy_centre' => $deputyOf[(int) $s['id']] ?? null,
                 'is_superintendent' => (int) $s['id'] === $supdtId,

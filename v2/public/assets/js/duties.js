@@ -1027,7 +1027,9 @@ function openEmailDialog(single = null) {
 function renderLoad() {
   const wrap = $('loadWrap');
   wrap.innerHTML = '';
-  const load = overview.staff_load;
+  // Only the staff the Rotation settings allow, plus anyone who has a duty or a letter anyway.
+  const load = overview.staff_load.filter((l) => l.in_rotation || l.total > 0 || hasLetter(l));
+  const hidden = overview.staff_load.length - load.length;
   const blocked = emailBlockedReason();
   const onDuty = load.filter(hasLetter);
   const sentOk = onDuty.filter((l) => l.letter_email?.status === 'SENT' && !l.letter_email.changed).length;
@@ -1044,8 +1046,11 @@ function renderLoad() {
       el('span', { class: 'small text-muted' }, blocked || `Letters emailed: ${sentOk} of ${onDuty.length} staff on duty`),
     ]));
   }
+  if (hidden) {
+    wrap.appendChild(el('p', { class: 'small text-muted mb-2' }, `${load.length} staff shown. ${hidden} from departments not chosen in Rotation settings are hidden.`));
+  }
   if (!load.length) {
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No staff yet.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, hidden ? 'No staff in the chosen departments.' : 'No staff yet.'));
     return;
   }
   const rows = load.map((l) => el('tr', { class: l.is_active ? '' : 'text-muted' }, [
