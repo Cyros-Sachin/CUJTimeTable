@@ -10,7 +10,7 @@ namespace App\Services;
  * every seat.
  *
  * Built from the saved seating of each session (who sits in which room, however it was made) and
- * the room's desk rows from Admin > Rooms & Capacity: the room is filled with the same
+ * the room's desk rows from Setup > Rooms: the room is filled with the same
  * rules as the automatic allotment (SeatAllotter::drawRoom), then roll numbers are given out down
  * each seat column, row after row. Each programme's roll list is used in order across the rooms of
  * the session, so the first room of a programme gets its first rolls. Without a roll list the seat
@@ -381,7 +381,7 @@ class SeatPlanService
         return [$out, $homes];
     }
 
-    /** The room as the allotter takes it: its desk rows, or rows of single desks when it is not in Admin > Rooms & Capacity. */
+    /** The room as the allotter takes it: its desk rows, or rows of single desks when it is not in Setup > Rooms. */
     private static function plannerRoom(array $room, ?array $master): array
     {
         $students = (int) $room['students'];

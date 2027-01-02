@@ -16,6 +16,8 @@ src/
   Services/    Business logic — EntryService, ClashService, RefNumberService, PdfService (mPDF),
                ExcelService (PhpSpreadsheet), UploadService, AuditService, DutyService (invigilation
                rotation), DutyExportService
+src/Core/Pages.php   The list of screens: address, menu place, title, explanation, view, script.
+               Add a screen here and it appears in the menu (and gets its route).
 views/         PHP templates: shared layout + one template per screen, plus views/pdf/* for mPDF
 resources/fonts/  Noto Sans Devanagari, copied in at image build time
 storage/       Runtime-writable: tmp, pdf, uploads, sessions, branding (Docker volume)

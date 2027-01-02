@@ -1,6 +1,11 @@
 import { apiGet, apiSend, apiUpload, ApiError, buildQuery } from './api.js';
 import { toast, confirmDialog, ddmmyyyy, weekdayOf, el } from './ui.js';
 import { bindPdfDownload } from './pdf-options.js';
+import { setupCyclePicker } from './cycle.js';
+
+// Used by three pages: All papers, Upload from Excel, and Print (one semester / one day).
+// Each part runs only when its elements are on the page.
+const $ = (id) => document.getElementById(id);
 
 let meta = null;
 let user = null;
@@ -8,16 +13,19 @@ let selectedFile = null;
 
 const qs = new URLSearchParams(location.search);
 const state = {
-  cycle_id: qs.get('cycle_id') ? Number(qs.get('cycle_id')) : null,
+  cycle_id: null,
   exam_type: qs.get('exam_type') || 'REGULAR',
   department_id: qs.get('department_id') ? Number(qs.get('department_id')) : null,
   program_id: qs.get('program_id') ? Number(qs.get('program_id')) : null,
   semester: qs.get('semester') ? Number(qs.get('semester')) : null,
 };
+let page = 1;
+
 
 function pushState() {
   const params = buildQuery(state);
-  history.replaceState(null, '', '/datesheets' + params);
+  page = 1;
+  history.replaceState(null, '', location.pathname + params);
 }
 
 function fillSelect(selectEl, options, placeholder) {
@@ -38,11 +46,11 @@ async function init() {
     if (state.department_id) document.getElementById('deptFilter').value = String(state.department_id);
   }
 
-  if (!state.cycle_id && meta.cycles[0]) state.cycle_id = meta.cycles[0].id;
-  fillSelect(document.getElementById('cycleSelect'), meta.cycles.map((c) => ({
-    value: c.id, label: `${c.title} – ${c.month_year}${c.status === 'LOCKED' || c.can_edit === false ? ' (Locked)' : ''}`,
-  })), 'Select exam cycle…');
-  if (state.cycle_id) document.getElementById('cycleSelect').value = String(state.cycle_id);
+  state.cycle_id = setupCyclePicker(meta.cycles, (id) => {
+    state.cycle_id = id;
+    pushState();
+    refreshAll();
+  });
 
   document.querySelectorAll('#examTypeTabs .nav-link').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.examType === state.exam_type);
@@ -55,12 +63,6 @@ async function init() {
     });
   });
 
-  document.getElementById('cycleSelect').addEventListener('change', (e) => {
-    state.cycle_id = Number(e.target.value) || null;
-    pushState();
-    refreshAll();
-  });
-
   refreshProgramFilterOptions();
   document.getElementById('deptFilter')?.addEventListener('change', (e) => {
     state.department_id = Number(e.target.value) || null;
@@ -69,29 +71,30 @@ async function init() {
     pushState();
     refreshAll();
   });
-  document.getElementById('programFilter').addEventListener('change', (e) => {
+  $('programFilter')?.addEventListener('change', (e) => {
     state.program_id = Number(e.target.value) || null;
     pushState();
     refreshAll();
   });
 
-  fillSelect(document.getElementById('semesterFilter'), Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: String(i + 1) })), 'All semesters');
-  if (state.semester) document.getElementById('semesterFilter').value = String(state.semester);
-  document.getElementById('semesterFilter').addEventListener('change', (e) => {
+  if ($('semesterFilter')) fillSelect($('semesterFilter'), Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: String(i + 1) })), 'All semesters');
+  if (state.semester && $('semesterFilter')) $('semesterFilter').value = String(state.semester);
+  $('semesterFilter')?.addEventListener('change', (e) => {
     state.semester = Number(e.target.value) || null;
     pushState();
     refreshAll();
   });
 
-  setupUpload();
-  setupDateWise();
-  bindPdfDownload(document.getElementById('pdfDownloadLink'));
+  if ($('uploadCard')) setupUpload();
+  if ($('dateWiseSelect')) setupDateWise();
+  bindPdfDownload($('pdfDownloadLink'));
   await refreshAll();
 }
 
 function refreshProgramFilterOptions() {
+  if (!$('programFilter')) return;
   const programs = meta.programs.filter((p) => !state.department_id || p.department_id === state.department_id);
-  fillSelect(document.getElementById('programFilter'), programs.map((p) => ({ value: p.id, label: p.name })), 'All programs');
+  fillSelect(document.getElementById('programFilter'), programs.map((p) => ({ value: p.id, label: p.name })), 'All programmes');
   if (state.program_id) document.getElementById('programFilter').value = String(state.program_id);
 }
 
@@ -109,71 +112,76 @@ function renderLockState() {
   const banner = document.getElementById('lockBanner');
   const cycle = selectedCycle();
   const editable = canEditSelectedCycle();
-  document.getElementById('uploadCard').classList.toggle('d-none', !editable);
-  banner.className = 'alert d-none mb-4';
+  if (!banner) return;
+  [$('uploadCard'), $('addPaperWrap')].forEach((n) => n && n.classList.toggle('d-none', !editable));
+  banner.className = 'd-none';
   banner.innerHTML = '';
   if (!cycle) return;
 
   let icon = null;
   let text = null;
-  let tone = 'alert-warning';
+  let tone = 'notice warn';
   if (cycle.lock_reason === 'CYCLE_LOCKED') {
     icon = 'bi-lock-fill';
-    text = 'This exam cycle is locked by the Exam Cell. Entries can be viewed but not changed.';
-    tone = 'alert-secondary';
+    text = 'The Exam Cell has locked this exam. Papers can be viewed but not changed.';
+    tone = 'notice warn';
   } else if (cycle.lock_reason === 'DEADLINE_PASSED') {
     icon = 'bi-lock-fill';
     text = `The submission deadline (${ddmmyyyy(cycle.submission_deadline)}) has passed. Uploads and edits are locked. Contact the Exam Cell if you need to make changes.`;
-    tone = 'alert-secondary';
+    tone = 'notice warn';
   } else if (cycle.reopened) {
     icon = 'bi-unlock-fill';
     text = cycle.unlocked_until
-      ? `The Exam Cell has re-opened this cycle for your department until ${ddmmyyyy(cycle.unlocked_until)}.`
-      : 'The Exam Cell has re-opened this cycle for your department.';
+      ? `The Exam Cell has re-opened this exam for your department until ${ddmmyyyy(cycle.unlocked_until)}.`
+      : 'The Exam Cell has re-opened this exam for your department.';
   } else if (cycle.submission_deadline && user.role === 'DEPT_COORDINATOR') {
     icon = 'bi-calendar-event';
     text = `Submission deadline: ${ddmmyyyy(cycle.submission_deadline)}. After this date, uploads and edits will be locked.`;
-    tone = 'alert-info';
+    tone = 'notice';
   }
   if (!text) return;
-  banner.classList.remove('d-none');
-  banner.classList.add(tone);
-  banner.append(el('i', { class: `bi ${icon} me-2` }), text);
+  banner.className = tone;
+  banner.append(el('span', {}, [el('i', { class: `bi ${icon} me-2` }), text]));
 }
 
 async function refreshAll() {
   renderLockState();
-  await Promise.all([refreshEntriesTable(), refreshGroups(), refreshDateWiseOptions()]);
+  await Promise.all([
+    $('entriesTableWrap') && refreshEntriesTable(),
+    $('groupsList') && refreshGroups(),
+    $('dateWiseSelect') && refreshDateWiseOptions(),
+  ]);
 }
 
 async function refreshEntriesTable() {
   const wrap = document.getElementById('entriesTableWrap');
-  if (!state.cycle_id) { wrap.innerHTML = '<p class="text-muted mb-0">Select an exam cycle.</p>'; return; }
+  if (!state.cycle_id) { wrap.innerHTML = '<p class="text-muted mb-0">No exam is open.</p>'; return; }
   wrap.innerHTML = '<div class="skeleton" style="height:200px"></div>';
 
-  const res = await apiGet(`/entries${buildQuery({ cycle_id: state.cycle_id, exam_type: state.exam_type, department_id: state.department_id, program_id: state.program_id, semester: state.semester, page_size: 100 })}`);
+  const res = await apiGet(`/entries${buildQuery({ cycle_id: state.cycle_id, exam_type: state.exam_type, department_id: state.department_id, program_id: state.program_id, semester: state.semester, page, page_size: PAGE_SIZE })}`);
   const rows = res.data;
+  renderPager(res.meta);
 
   if (!rows.length) {
     wrap.innerHTML = '';
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No entries yet for this selection.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No papers here yet.'));
     return;
   }
 
   const editable = canEditSelectedCycle();
   const table = el('table', { class: 'table align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Date', 'Time', 'Code', 'Course Name', 'Subject Type', 'Students', ''].map((h) => el('th', {}, h)))),
+    el('thead', {}, el('tr', {}, ['Date', 'Time', 'Course', 'Programme', 'Type', 'Students', ''].map((h) => el('th', {}, h)))),
     el('tbody', {}, rows.map((r) => el('tr', {}, [
       el('td', {}, [`${ddmmyyyy(r.exam_date)}`, el('br'), el('span', { class: 'text-muted small' }, `(${weekdayOf(r.exam_date)})`)]),
       el('td', {}, r.time_slot_label),
-      el('td', {}, r.course_code),
-      el('td', {}, r.course_name),
+      el('td', {}, [el('div', { class: 'fw-semibold' }, r.course_name), el('div', { class: 'text-muted' }, r.course_code)]),
+      el('td', {}, [r.program_name, el('div', { class: 'text-muted' }, `Semester ${r.semester}`)]),
       el('td', {}, r.subject_type_name),
       el('td', {}, String(r.student_count)),
-      el('td', {}, editable ? [
-        el('a', { href: `/entries/${r.id}/edit`, class: 'btn btn-sm btn-link', title: 'Edit' }, el('i', { class: 'bi bi-pencil' })),
+      el('td', { class: 'text-end text-nowrap' }, editable ? [
+        el('a', { href: `/entries/${r.id}/edit`, class: 'btn btn-sm btn-link', title: 'Edit', 'aria-label': `Edit ${r.course_code}` }, el('i', { class: 'bi bi-pencil' })),
         el('button', {
-          type: 'button', class: 'btn btn-sm btn-link text-danger', title: 'Delete',
+          type: 'button', class: 'btn btn-sm btn-link text-danger', title: 'Delete', 'aria-label': `Delete ${r.course_code}`,
           onclick: () => deleteEntry(r.id),
         }, el('i', { class: 'bi bi-trash' })),
       ] : el('i', { class: 'bi bi-lock text-muted', title: 'Locked' })),
@@ -184,15 +192,30 @@ async function refreshEntriesTable() {
   wrap.appendChild(table);
 }
 
+const PAGE_SIZE = 50;
+function renderPager(info) {
+  const wrap = $('entriesPager');
+  wrap.innerHTML = '';
+  const pages = Math.max(1, Math.ceil(info.total / info.page_size));
+  if (page > pages) { page = pages; refreshEntriesTable(); return; }
+  if (!info.total) return;
+  const go = (d) => { page += d; refreshEntriesTable(); window.scrollTo({ top: 0 }); };
+  const btn = (label, d, off) => el('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', disabled: off ? 'disabled' : undefined, onclick: () => go(d) }, label);
+  wrap.appendChild(el('div', { class: 'd-flex flex-wrap justify-content-between align-items-center gap-2 pt-3' }, [
+    el('span', { class: 'text-muted' }, pages > 1 ? `Page ${page} of ${pages} (${info.total} papers)` : `${info.total} paper${info.total === 1 ? '' : 's'}`),
+    pages > 1 ? el('div', { class: 'd-flex gap-2' }, [btn('Previous', -1, page <= 1), btn('Next', 1, page >= pages)]) : '',
+  ]));
+}
+
 async function deleteEntry(id) {
-  const ok = await confirmDialog({ title: 'Delete entry', message: 'This will permanently remove the entry. This cannot be undone.', confirmLabel: 'Delete', danger: true });
+  const ok = await confirmDialog({ title: 'Delete this paper?', message: 'It will be removed from the date sheet. This cannot be undone.', confirmLabel: 'Delete', danger: true });
   if (!ok) return;
   try {
     await apiSend('DELETE', `/entries/${id}`);
-    toast('Entry deleted');
+    toast('Paper deleted');
     refreshAll();
   } catch (err) {
-    toast(err instanceof ApiError ? err.message : 'Could not delete entry', 'error');
+    toast(err instanceof ApiError ? err.message : 'Could not delete the paper', 'error');
   }
 }
 
@@ -206,7 +229,7 @@ async function refreshGroups() {
 
   if (!groups.length) {
     wrap.innerHTML = '';
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No date sheets yet. Add entries above to generate one.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No papers for this choice yet.'));
     return;
   }
 
@@ -217,13 +240,13 @@ async function refreshGroups() {
       bindPdfDownload(downloadLink);
       return el('li', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-3 py-2' }, [
       el('div', {}, [
-        el('div', { class: 'fw-semibold small' }, `${g.program_name} — Semester ${g.semester} ${g.department_code ? `(${g.department_code})` : ''}`),
-        el('div', { class: 'text-muted', style: 'font-size:.8rem' }, [
-          `${g.course_count} course(s) · ${ddmmyyyy(g.first_date)} – ${ddmmyyyy(g.last_date)}`,
+        el('div', { class: 'fw-semibold' }, `${g.program_name}, semester ${g.semester} ${g.department_code ? `(${g.department_code})` : ''}`),
+        el('div', { class: 'text-muted' }, [
+          `${g.course_count} papers · ${ddmmyyyy(g.first_date)} – ${ddmmyyyy(g.last_date)}`,
         ]),
       ]),
       el('div', { class: 'd-flex gap-2' }, [
-        el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', onclick: () => previewPdf(g) }, [el('i', { class: 'bi bi-eye me-1' }), 'Preview PDF']),
+        el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', onclick: () => previewPdf(g) }, [el('i', { class: 'bi bi-eye me-1' }), 'Preview']),
         downloadLink,
       ]),
     ]);
@@ -236,7 +259,7 @@ function pdfUrl(g, download) {
 }
 
 function previewPdf(g) {
-  document.getElementById('pdfPreviewTitle').textContent = `${g.program_name} — Semester ${g.semester}`;
+  document.getElementById('pdfPreviewTitle').textContent = `${g.program_name}, semester ${g.semester}`;
   document.getElementById('pdfPreviewFrame').src = pdfUrl(g, false);
   document.getElementById('pdfDownloadLink').href = pdfUrl(g, true);
   bootstrap.Modal.getOrCreateInstance(document.getElementById('pdfPreviewModal')).show();
@@ -321,7 +344,7 @@ function setFile(file) {
 
 async function runUpload(dryRun) {
   if (!selectedFile || !state.cycle_id) {
-    toast('Choose a file and an exam cycle first', 'error');
+    toast('Choose a file first', 'error');
     return;
   }
   const resultBox = document.getElementById('uploadResult');
@@ -337,10 +360,11 @@ async function runUpload(dryRun) {
   try {
     const res = await apiUpload('/entries/bulk-upload', fd);
     if (dryRun) {
-      toast(`${res.data.valid} row(s) validated successfully`);
-      resultBox.appendChild(el('p', { class: 'text-success mb-0' }, `${res.data.valid} row(s) are valid and ready to upload.`));
+      toast(`No mistakes found in ${res.data.valid} rows`);
+      resultBox.appendChild(el('p', { class: 'text-success mb-0' }, `No mistakes found. ${res.data.valid} papers are ready to upload.`));
     } else {
-      toast(`${res.data.inserted} row(s) uploaded`);
+      toast(`${res.data.inserted} papers added`);
+      resultBox.appendChild(el('p', { class: 'text-success mb-0' }, [`${res.data.inserted} papers added. `, el('a', { href: '/datesheets' }, 'See all papers')]));
       setFile(null);
       document.getElementById('fileInput').value = '';
       refreshAll();
@@ -351,7 +375,8 @@ async function runUpload(dryRun) {
         el('thead', { class: 'table-danger' }, el('tr', {}, ['Row', 'Field', 'Message'].map((h) => el('th', {}, h)))),
         el('tbody', {}, err.rows.map((r) => el('tr', {}, [el('td', {}, String(r.row)), el('td', {}, r.field), el('td', {}, r.message)]))),
       ]);
-      resultBox.appendChild(el('div', { class: 'table-scroll', style: 'max-height:14rem;overflow-y:auto;' }, table));
+      resultBox.appendChild(el('p', { class: 'text-danger fw-semibold mb-2' }, `Nothing was uploaded. Correct these ${err.rows.length} row(s) in the file and upload it again.`));
+      resultBox.appendChild(el('div', { class: 'table-scroll', style: 'max-height:20rem;overflow-y:auto;' }, table));
     } else if (err instanceof ApiError) {
       toast(err.message, 'error');
     }

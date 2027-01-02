@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="csrf-token" content="<?= e(csrf_token()) ?>" />
-  <title>Login · CUJ Date Sheet</title>
+  <title>Login · CUJ Examinations</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
   <link href="/assets/css/app.css" rel="stylesheet" />
@@ -16,7 +16,7 @@
     <div class="text-center mb-4">
       <p class="font-devanagari fw-bold fs-4 mb-0" style="color: var(--cuj-primary);">जम्मू केंद्रीय विश्वविद्यालय</p>
       <h1 class="h4 fw-bold mb-1">Central University of Jammu</h1>
-      <p class="text-muted small mb-0">Exam Date Sheet Automation</p>
+      <p class="text-muted small mb-0">Examination Cell: date sheets, seating and duties</p>
     </div>
 
     <form id="loginForm" novalidate>

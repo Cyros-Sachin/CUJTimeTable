@@ -1,4 +1,5 @@
 import { apiGet, apiSend, ApiError, buildQuery } from './api.js';
+import { startCycle } from './cycle.js';
 import { clearFieldErrors, fieldErrorsFrom, setLoading, toast, ddmmyyyy, weekdayOf, examTypeLabel, el } from './ui.js';
 
 const root = document.getElementById('entryFormRoot');
@@ -54,7 +55,7 @@ function currentSessionId() {
 function refreshPrograms() {
   const deptId = Number(fields.department_id.value) || null;
   const programs = meta.programs.filter((p) => !deptId || p.department_id === deptId);
-  fillSelect(fields.program_id, programs.map((p) => ({ value: p.id, label: p.name })), { placeholder: 'Select program…' });
+  fillSelect(fields.program_id, programs.map((p) => ({ value: p.id, label: p.name })), { placeholder: 'Choose programme' });
   fields.program_id.disabled = !deptId;
   refreshSemesters();
 }
@@ -63,7 +64,7 @@ function refreshSemesters() {
   const program = selectedProgram();
   const total = program ? program.total_semesters : 0;
   const options = Array.from({ length: total }, (_, i) => ({ value: i + 1, label: String(i + 1) }));
-  fillSelect(fields.semester, options, { placeholder: 'Select semester…' });
+  fillSelect(fields.semester, options, { placeholder: 'Choose semester' });
   fields.semester.disabled = !program;
 }
 
@@ -75,7 +76,7 @@ function refreshCycles() {
   }
   fillSelect(fields.exam_cycle_id, cycles.map((c) => ({
     value: c.id, label: `${c.title} – ${c.month_year}${c.status === 'LOCKED' || c.can_edit === false ? ' (Locked)' : ''}`,
-  })), { placeholder: 'Select examination…' });
+  })), { placeholder: 'Choose exam' });
   fields.exam_cycle_id.disabled = !sessionId;
   updateFlatpickrBounds();
 }
@@ -113,9 +114,9 @@ async function loadMeta() {
   const metaRes = await apiGet('/meta');
   meta = metaRes.data;
 
-  fillSelect(fields.subject_type_id, meta.subject_types.map((s) => ({ value: s.id, label: s.name })), { placeholder: 'Select subject type…' });
-  fillSelect(fields.time_slot_id, meta.time_slots.map((t) => ({ value: t.id, label: t.label })), { placeholder: 'Select timing…' });
-  fillSelect(fields.academic_session_id, meta.sessions.map((s) => ({ value: s.id, label: s.label })), { placeholder: 'Select session…' });
+  fillSelect(fields.subject_type_id, meta.subject_types.map((s) => ({ value: s.id, label: s.name })), { placeholder: 'Choose type' });
+  fillSelect(fields.time_slot_id, meta.time_slots.map((t) => ({ value: t.id, label: t.label })), { placeholder: 'Choose timing' });
+  fillSelect(fields.academic_session_id, meta.sessions.map((s) => ({ value: s.id, label: s.label })), { placeholder: 'Choose session' });
 
   if (user.role === 'DEPT_COORDINATOR') {
     fields.department_id.innerHTML = '';
@@ -123,14 +124,18 @@ async function loadMeta() {
     fields.department_id.disabled = true;
     fields.department_id.value = String(user.department.id);
   } else {
-    fillSelect(fields.department_id, meta.departments.map((d) => ({ value: d.id, label: d.name })), { placeholder: 'Select department…' });
+    fillSelect(fields.department_id, meta.departments.map((d) => ({ value: d.id, label: d.name })), { placeholder: 'Choose department' });
   }
 
   const current = meta.sessions.find((s) => s.is_current);
   if (current) fields.academic_session_id.value = String(current.id);
 
   refreshPrograms();
+  // A new paper starts on the exam chosen at the top of the other pages.
+  const start = meta.cycles.find((c) => c.id === startCycle(meta.cycles));
+  if (start && !entryId) fields.academic_session_id.value = String(start.academic_session_id);
   refreshCycles();
+  if (start && !entryId && [...fields.exam_cycle_id.options].some((o) => o.value === String(start.id))) fields.exam_cycle_id.value = String(start.id);
 
   flatpickrInstance = flatpickr(fields.exam_date, {
     dateFormat: 'd-m-Y',
@@ -166,7 +171,7 @@ async function loadExistingEntry() {
   flatpickrInstance.setDate(entry.exam_date, true, 'Y-m-d');
   updateWeekdayLabel();
 
-  document.getElementById('saveBtn').textContent = 'Save';
+  document.getElementById('saveBtn').textContent = 'Save paper';
   document.getElementById('saveAnotherBtn').classList.add('d-none');
 
   await refreshSidePanel();
@@ -229,7 +234,7 @@ async function refreshSidePanel() {
   title.textContent = `Already added${program ? ' · ' + program.name : ''}${semester ? ' Sem ' + semester : ''}`;
 
   if (!programId || !semester || !cycleId) {
-    body.textContent = 'Pick a program, semester and examination to see existing entries.';
+    body.textContent = 'Choose a programme, semester and exam to see the papers already on it.';
     return;
   }
 
@@ -238,15 +243,15 @@ async function refreshSidePanel() {
   const rows = res.data;
 
   if (!rows.length) {
-    body.textContent = 'No entries yet for this selection.';
+    body.textContent = 'No papers yet.';
     return;
   }
 
   body.innerHTML = '';
   const list = el('ul', { class: 'list-unstyled d-flex flex-column gap-2 mb-0' },
     rows.map((e) => el('li', { class: 'border rounded px-2 py-1' }, [
-      el('div', { class: 'fw-semibold small' }, `${e.course_code} — ${e.course_name}`),
-      el('div', { class: 'text-muted', style: 'font-size:.75rem' }, `${ddmmyyyy(e.exam_date)} · ${e.time_slot_label} · ${examTypeLabel(e.exam_type)}`),
+      el('div', { class: 'fw-semibold' }, `${e.course_code} — ${e.course_name}`),
+      el('div', { class: 'text-muted' }, `${ddmmyyyy(e.exam_date)} · ${e.time_slot_label} · ${examTypeLabel(e.exam_type)}`),
     ])));
   body.appendChild(list);
 }
@@ -267,16 +272,16 @@ async function submitForm({ addAnother = false } = {}) {
   }
 
   const btn = addAnother ? document.getElementById('saveAnotherBtn') : document.getElementById('saveBtn');
-  setLoading(btn, true, addAnother ? 'Save & add another' : 'Save');
+  setLoading(btn, true, addAnother ? 'Save & add another' : 'Save paper');
 
   try {
     if (entryId) {
       await apiSend('PUT', `/entries/${entryId}`, payload);
-      toast('Entry updated');
+      toast('Paper updated');
       window.location.href = '/datesheets';
     } else {
       await apiSend('POST', '/entries', payload);
-      toast('Entry saved');
+      toast('Paper saved');
       if (addAnother) {
         const code = fields.course_code.value;
         const name = fields.course_name.value;
@@ -304,7 +309,7 @@ async function submitForm({ addAnother = false } = {}) {
       toast(err.message, 'error');
     }
   } finally {
-    setLoading(btn, false, addAnother ? 'Save & add another' : 'Save');
+    setLoading(btn, false, addAnother ? 'Save & add another' : 'Save paper');
   }
 }
 

@@ -12,7 +12,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 
 /**
- * Seating capacity inside the app: the master list of examination rooms (Admin > Rooms & Capacity),
+ * Seating capacity inside the app: the master list of examination rooms (Setup > Rooms),
  * the rooms chosen for each exam cycle, and the automatic seating allotment that fills them.
  *
  * The allotment itself (who sits where) is SeatAllotter: a class is seated continuously until it is
@@ -988,7 +988,7 @@ class RoomService
         $clash = array_filter($labels, fn ($l) => count($l) > 1);
         if ($clash) {
             throw new HttpException(422, 'ROOM_NAME_CLASH', 'These rooms have the same name in the seating: '
-                . implode('; ', array_map(fn ($l) => implode(' / ', $l), $clash)) . '. Rename one of them in Admin > Rooms & Capacity.');
+                . implode('; ', array_map(fn ($l) => implode(' / ', $l), $clash)) . '. Rename one of them in Setup > Rooms.');
         }
         $slots = DutyService::examSlots($cycleId, $pdo);
         if (!$slots) {

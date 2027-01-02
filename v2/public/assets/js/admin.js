@@ -16,10 +16,25 @@ function table(headers, rows) {
   ]);
 }
 
+/** Search box that hides the rows of a table that do not match; keeps working when the table is redrawn. */
+function rowFilter(wrapId) {
+  const box = el('input', { type: 'search', class: 'form-control', placeholder: 'Search', 'aria-label': 'Search this list', style: 'max-width: 320px;' });
+  const run = () => {
+    const q = box.value.trim().toLowerCase();
+    document.querySelectorAll(`#${wrapId} tbody tr`).forEach((tr) => tr.classList.toggle('d-none', !!q && !tr.textContent.toLowerCase().includes(q)));
+  };
+  box.addEventListener('input', run);
+  setTimeout(() => {
+    const wrap = document.getElementById(wrapId);
+    if (wrap) new MutationObserver(run).observe(wrap, { childList: true });
+  });
+  return box;
+}
+
 function actionsCell(onEdit, onDelete) {
   return el('td', { class: 'text-end' }, [
-    onEdit ? el('button', { type: 'button', class: 'btn btn-sm btn-link', onclick: onEdit }, el('i', { class: 'bi bi-pencil' })) : '',
-    onDelete ? el('button', { type: 'button', class: 'btn btn-sm btn-link text-danger', onclick: onDelete }, el('i', { class: 'bi bi-trash' })) : '',
+    onEdit ? el('button', { type: 'button', class: 'btn btn-sm btn-link', onclick: onEdit, title: 'Edit', 'aria-label': 'Edit' }, el('i', { class: 'bi bi-pencil' })) : '',
+    onDelete ? el('button', { type: 'button', class: 'btn btn-sm btn-link text-danger', onclick: onDelete, title: 'Remove', 'aria-label': 'Remove' }, el('i', { class: 'bi bi-trash' })) : '',
   ]);
 }
 
@@ -29,7 +44,7 @@ function importCard({ resource, label, onImported }) {
   const input = el('input', { type: 'file', accept: '.xlsx,.csv', class: 'd-none' });
   const fileName = el('span', { class: 'small fw-semibold' });
   const result = el('div', { class: 'mt-2' });
-  const validateBtn = el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', disabled: 'disabled' }, 'Validate only');
+  const validateBtn = el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', disabled: 'disabled' }, 'Check for mistakes only');
   const uploadBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm', disabled: 'disabled' }, 'Upload');
 
   input.addEventListener('change', () => {
@@ -84,14 +99,15 @@ function importCard({ resource, label, onImported }) {
   validateBtn.addEventListener('click', () => run(true));
   uploadBtn.addEventListener('click', () => run(false));
 
-  return el('div', { class: 'card-surface p-3' }, [
-    el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between mb-2' }, [
-      el('h3', { class: 'h6 fw-semibold mb-0' }, `Bulk add ${label} from Excel`),
-      el('a', { href: `/api/admin/${resource}/template`, class: 'small' }, [el('i', { class: 'bi bi-download me-1' }), 'Download template']),
+  return el('details', { class: 'card-surface p-3' }, [
+    el('summary', { class: 'fw-semibold' }, `Add many ${label} from Excel`),
+    el('p', { class: 'my-2' }, [
+      'Fill in the template, then upload it. ',
+      el('a', { href: `/api/admin/${resource}/template` }, [el('i', { class: 'bi bi-download me-1' }), 'Download template']),
     ]),
     el('div', { class: 'd-flex flex-wrap align-items-center gap-2' }, [
-      el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', onclick: () => input.click() }, [el('i', { class: 'bi bi-cloud-upload me-1' }), 'Choose .xlsx / .csv']),
-      input, fileName, validateBtn, uploadBtn,
+      el('button', { type: 'button', class: 'btn btn-outline-secondary btn-sm', onclick: () => input.click() }, [el('i', { class: 'bi bi-cloud-upload me-1' }), 'Choose file']),
+      input, fileName, uploadBtn, validateBtn,
     ]),
     result,
   ]);
@@ -110,7 +126,7 @@ async function renderSimpleCrud({ resource, title, fields, columns, deleteNote, 
       resource, label: importLabel,
       onImported: async () => renderTable((await apiGet(`/admin/${resource}`)).data),
     }) : '',
-    el('div', { class: 'd-flex justify-content-end' }, addBtn),
+    el('div', { class: 'd-flex flex-wrap justify-content-between gap-2' }, [rowFilter('crudTableWrap'), addBtn]),
     el('div', { class: 'card-surface p-0', id: 'crudTableWrap' }),
   ]);
   root.innerHTML = '';
@@ -179,14 +195,14 @@ async function renderDepartments() {
     resource: 'departments', title: 'Department',
     fields: [{ name: 'code', label: 'Code', type: 'text' }, { name: 'name', label: 'Name', type: 'text' }],
     columns: [{ key: 'code', label: 'Code' }, { key: 'name', label: 'Name' }],
-    deleteNote: (d) => `"${d.name}" will be deactivated if it has programs, or deleted otherwise.`,
+    deleteNote: (d) => `"${d.name}" will be deactivated if it has programmes, or deleted otherwise.`,
     importLabel: 'departments',
   });
 }
 
 async function renderTimeSlots() {
   await renderSimpleCrud({
-    resource: 'time-slots', title: 'Time slot',
+    resource: 'time-slots', title: 'Timing',
     fields: [
       { name: 'start_time', label: 'Start time', type: 'time' },
       { name: 'end_time', label: 'End time', type: 'time' },
@@ -202,13 +218,13 @@ async function renderPrograms() {
   const items = rows.data;
   const departments = meta.data.departments;
 
-  const addBtn = el('button', { type: 'button', class: 'btn btn-primary' }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add program']);
+  const addBtn = el('button', { type: 'button', class: 'btn btn-primary' }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add programme']);
   addBtn.addEventListener('click', () => openCreateEdit());
 
   root.innerHTML = '';
   root.appendChild(el('div', { class: 'd-flex flex-column gap-3' }, [
-    importCard({ resource: 'programs', label: 'programs', onImported: async () => renderTable((await apiGet('/admin/programs')).data) }),
-    el('div', { class: 'd-flex justify-content-end' }, addBtn),
+    importCard({ resource: 'programs', label: 'programmes', onImported: async () => renderTable((await apiGet('/admin/programs')).data) }),
+    el('div', { class: 'd-flex flex-wrap justify-content-between gap-2' }, [rowFilter('crudTableWrap'), addBtn]),
     el('div', { class: 'card-surface p-0', id: 'crudTableWrap' }),
   ]));
   renderTable(items);
@@ -216,7 +232,7 @@ async function renderPrograms() {
   function renderTable(list) {
     const wrap = document.getElementById('crudTableWrap');
     wrap.innerHTML = '';
-    if (!list.length) { wrap.appendChild(el('p', { class: 'text-muted mb-0 p-3' }, 'No programs yet.')); return; }
+    if (!list.length) { wrap.appendChild(el('p', { class: 'text-muted mb-0 p-3' }, 'No programmes yet.')); return; }
     const bodyRows = list.map((p) => el('tr', {}, [
       el('td', {}, p.code), el('td', {}, p.name), el('td', {}, p.department_name), el('td', {}, String(p.total_semesters)),
       actionsCell(() => openCreateEdit(p), () => doDelete(p)),
@@ -226,7 +242,7 @@ async function renderPrograms() {
 
   async function openCreateEdit(item) {
     const values = await openFormModal({
-      title: item ? 'Edit program' : 'Add program',
+      title: item ? 'Edit programme' : 'Add programme',
       fields: [
         { name: 'department_id', label: 'Department', type: 'select', options: departments.map((d) => ({ value: d.id, label: d.name })) },
         { name: 'code', label: 'Code', type: 'text' },
@@ -241,7 +257,7 @@ async function renderPrograms() {
     try {
       if (item) await apiSend('PUT', `/admin/programs/${item.id}`, values);
       else await apiSend('POST', '/admin/programs', values);
-      toast(`Program ${item ? 'updated' : 'created'}`);
+      toast(`Programme ${item ? 'updated' : 'created'}`);
       closeFormModal();
       renderTable((await apiGet('/admin/programs')).data);
     } catch (err) {
@@ -250,11 +266,11 @@ async function renderPrograms() {
   }
 
   async function doDelete(item) {
-    const ok = await confirmDialog({ title: 'Remove program', message: `"${item.name}" will be deactivated if it has exam entries, or deleted otherwise.`, confirmLabel: 'Remove', danger: true });
+    const ok = await confirmDialog({ title: 'Remove programme', message: `"${item.name}" will be deactivated if it has exam entries, or deleted otherwise.`, confirmLabel: 'Remove', danger: true });
     if (!ok) return;
     try {
       await apiSend('DELETE', `/admin/programs/${item.id}`);
-      toast('Program removed');
+      toast('Programme removed');
       renderTable((await apiGet('/admin/programs')).data);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not delete', 'error');
@@ -268,18 +284,21 @@ async function renderSessionsCycles() {
 
   root.innerHTML = '';
   const sessionsHeader = el('div', { class: 'd-flex justify-content-between align-items-center mb-2' }, [
-    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Academic sessions'),
+    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Academic sessions (years)'),
     el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openSessionModal() }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add session']),
   ]);
   const sessionsWrap = el('div', { class: 'card-surface p-0 mb-4', id: 'sessionsWrap' });
   const cyclesHeader = el('div', { class: 'd-flex justify-content-between align-items-center mb-2' }, [
-    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Exam cycles'),
-    el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openCycleModal() }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add cycle']),
+    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Exams'),
+    el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => openCycleModal() }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add exam']),
   ]);
   const cyclesWrap = el('div', { class: 'card-surface p-0', id: 'cyclesWrap' });
   const accessWrap = el('div', { class: 'mt-4', id: 'cycleAccessWrap' });
 
-  root.append(sessionsHeader, sessionsWrap, cyclesHeader, cyclesWrap, accessWrap);
+  cyclesWrap.classList.add('mb-4');
+  accessWrap.className = 'mb-4';
+  sessionsWrap.classList.remove('mb-4');
+  root.append(cyclesHeader, cyclesWrap, accessWrap, sessionsHeader, sessionsWrap);
   let accessCycle = null;
 
   renderSessionsTable(sessionsRes.data);
@@ -304,18 +323,18 @@ async function renderSessionsCycles() {
       el('td', {}, deadlineCell(c)),
       el('td', {}, c.status === 'LOCKED' ? el('span', { class: 'chip chip-locked' }, [el('i', { class: 'bi bi-lock-fill me-1' }), 'Locked']) : el('span', { class: 'chip chip-open' }, 'Open')),
       el('td', { class: 'text-end text-nowrap' }, [
-        el('button', { type: 'button', class: 'btn btn-sm btn-link', onclick: () => openCycleModal(c), title: 'Edit' }, el('i', { class: 'bi bi-pencil' })),
+        el('button', { type: 'button', class: 'btn btn-sm btn-link', onclick: () => openCycleModal(c), title: 'Edit', 'aria-label': 'Edit exam' }, el('i', { class: 'bi bi-pencil' })),
         el('button', {
           type: 'button', class: 'btn btn-sm btn-outline-secondary me-1',
-          onclick: () => showCycleAccess(c), title: 'Department edit access',
-        }, [el('i', { class: 'bi bi-building-lock me-1' }), 'Departments']),
+          onclick: () => showCycleAccess(c), title: 'Allow or stop edits by one department',
+        }, [el('i', { class: 'bi bi-building-lock me-1' }), 'Department access']),
         el('button', {
           type: 'button', class: 'btn btn-sm btn-outline-secondary',
           onclick: () => toggleCycleStatus(c),
         }, c.status === 'OPEN' ? [el('i', { class: 'bi bi-lock me-1' }), 'Lock'] : [el('i', { class: 'bi bi-unlock me-1' }), 'Unlock']),
       ]),
     ]));
-    cyclesWrap.appendChild(el('div', { class: 'table-scroll' }, table(['Title', 'Session', 'Window', 'Submission deadline', 'Status', ''], bodyRows)));
+    cyclesWrap.appendChild(el('div', { class: 'table-scroll' }, table(['Exam', 'Session', 'Exam dates', 'Last day for departments', 'Status', ''], bodyRows)));
   }
 
   function deadlineCell(c) {
@@ -347,7 +366,7 @@ async function renderSessionsCycles() {
 
     let note;
     if (info.status === 'LOCKED') {
-      note = 'This cycle is locked for everyone. Unlock the cycle first; re-opening a single department does not override a full lock.';
+      note = 'This exam is locked for everyone. Unlock the exam first; re-opening a single department does not override a full lock.';
     } else if (!info.submission_deadline) {
       note = 'No submission deadline is set, so every department can still add, edit and upload. Set one with the pencil (Edit) button.';
     } else if (info.deadline_passed) {
@@ -378,13 +397,13 @@ async function renderSessionsCycles() {
         el('button', { type: 'button', class: 'btn btn-sm btn-link', onclick: () => { accessCycle = null; accessWrap.innerHTML = ''; } }, 'Close'),
       ]),
       el('p', { class: 'small text-muted mb-2' }, note),
-      el('div', { class: 'card-surface p-0' }, el('div', { class: 'table-scroll' }, table(['Department', 'Entries', 'Access', ''], bodyRows))),
+      el('div', { class: 'card-surface p-0' }, el('div', { class: 'table-scroll' }, table(['Department', 'Papers', 'Access', ''], bodyRows))),
     );
     accessWrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function accessChip(d) {
-    if (d.lock_reason === 'CYCLE_LOCKED') return el('span', { class: 'chip chip-locked' }, [el('i', { class: 'bi bi-lock-fill me-1' }), 'Cycle locked']);
+    if (d.lock_reason === 'CYCLE_LOCKED') return el('span', { class: 'chip chip-locked' }, [el('i', { class: 'bi bi-lock-fill me-1' }), 'Exam locked']);
     if (d.lock_reason === 'DEADLINE_PASSED') {
       const expired = d.has_grant && !d.grant_active ? ` (re-open ended ${ddmmyyyy(d.grant_until)})` : '';
       return el('span', { class: 'chip chip-locked' }, [el('i', { class: 'bi bi-lock-fill me-1' }), `Locked${expired}`]);
@@ -422,7 +441,7 @@ async function renderSessionsCycles() {
   async function revokeAccess(d) {
     const ok = await confirmDialog({
       title: 'Lock department again',
-      message: `${d.name} will no longer be able to add, edit or upload entries in this cycle once the deadline has passed.`,
+      message: `${d.name} will no longer be able to add, edit or upload papers in this exam once the deadline has passed.`,
       confirmLabel: 'Lock again', danger: true,
     });
     if (!ok) return;
@@ -438,11 +457,11 @@ async function renderSessionsCycles() {
   async function toggleCycleStatus(cycle) {
     try {
       await apiSend('PATCH', `/admin/cycles/${cycle.id}/status`, { status: cycle.status === 'OPEN' ? 'LOCKED' : 'OPEN' });
-      toast(cycle.status === 'OPEN' ? 'Cycle locked' : 'Cycle unlocked');
+      toast(cycle.status === 'OPEN' ? 'Exam locked' : 'Exam unlocked');
       renderCyclesTable((await apiGet('/admin/cycles')).data);
       if (accessCycle && accessCycle.id === cycle.id) showCycleAccess(accessCycle);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not update cycle status', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not change the lock', 'error');
     }
   }
 
@@ -467,7 +486,7 @@ async function renderSessionsCycles() {
   async function openCycleModal(item) {
     const sessions = (await apiGet('/admin/sessions')).data;
     const values = await openFormModal({
-      title: item ? 'Edit exam cycle' : 'Add exam cycle',
+      title: item ? 'Edit exam' : 'Add exam',
       fields: [
         { name: 'academic_session_id', label: 'Academic session', type: 'select', options: sessions.map((s) => ({ value: s.id, label: s.label })) },
         { name: 'title', label: 'Title', type: 'text' },
@@ -475,7 +494,7 @@ async function renderSessionsCycles() {
         { name: 'start_date', label: 'Start date', type: 'date' },
         { name: 'end_date', label: 'End date', type: 'date' },
         {
-          name: 'submission_deadline', label: 'Submission deadline (optional)', type: 'date',
+          name: 'submission_deadline', label: 'Last day for departments to submit (optional)', type: 'date',
           hint: 'Departments can add, edit and upload until the end of this day. After it they are locked unless you re-open them. Leave empty for no deadline.',
         },
       ],
@@ -493,7 +512,7 @@ async function renderSessionsCycles() {
     try {
       if (item) await apiSend('PUT', `/admin/cycles/${item.id}`, values);
       else await apiSend('POST', '/admin/cycles', values);
-      toast(item ? 'Exam cycle updated' : 'Exam cycle created');
+      toast(item ? 'Exam updated' : 'Exam created');
       closeFormModal();
       renderCyclesTable((await apiGet('/admin/cycles')).data);
       if (item && accessCycle && accessCycle.id === item.id) showCycleAccess({ ...accessCycle, ...values });
@@ -514,7 +533,7 @@ async function renderUsers() {
   root.innerHTML = '';
   root.appendChild(el('div', { class: 'd-flex flex-column gap-3' }, [
     importCard({ resource: 'users', label: 'coordinators', onImported: async (d) => { downloadCredentials(d.created || [], d.emailed || 0); renderTable((await apiGet('/admin/users')).data); } }),
-    el('div', { class: 'd-flex justify-content-end' }, addBtn),
+    el('div', { class: 'd-flex flex-wrap justify-content-between gap-2' }, [rowFilter('usersWrap'), addBtn]),
     el('div', { class: 'card-surface p-0', id: 'usersWrap' }),
   ]));
   renderTable(usersRes.data);
@@ -758,7 +777,7 @@ async function renderAuditLog(page = 1) {
 
   root.innerHTML = '';
   if (!rows.length) {
-    root.appendChild(el('p', { class: 'text-muted mb-0' }, 'No audit log entries yet.'));
+    root.appendChild(el('p', { class: 'text-muted mb-0' }, 'Nothing recorded yet.'));
     return;
   }
 
@@ -771,7 +790,7 @@ async function renderAuditLog(page = 1) {
   ]));
 
   const totalPages = Math.max(1, Math.ceil(meta.total / meta.page_size));
-  root.appendChild(el('div', { class: 'card-surface p-0 mb-2' }, el('div', { class: 'table-scroll' }, table(['Time', 'User', 'Action', 'Entity', 'IP'], bodyRows))));
+  root.appendChild(el('div', { class: 'card-surface p-0 mb-2' }, el('div', { class: 'table-scroll' }, table(['Time', 'User', 'Action', 'Record', 'IP address'], bodyRows))));
   if (totalPages > 1) {
     root.appendChild(el('div', { class: 'd-flex justify-content-between align-items-center small text-muted' }, [
       el('span', {}, `Page ${meta.page} of ${totalPages} (${meta.total} total)`),
@@ -800,7 +819,7 @@ async function renderStaff() {
   root.appendChild(el('div', { class: 'd-flex flex-column gap-3' }, [
     el('p', { class: 'text-muted small mb-0' }, [
       'Invigilation duties rotate over the active staff listed here. Assign them on the ',
-      el('a', { href: '/duties' }, 'Invigilation Duties'), ' page.',
+      el('a', { href: '/duties' }, 'Duty chart'), ' page.',
     ]),
     importCard({ resource: 'staff', label: 'staff', onImported: refresh }),
     el('div', { class: 'd-flex flex-wrap justify-content-between gap-2' }, [search, addBtn]),
@@ -1269,8 +1288,8 @@ async function renderRooms() {
   root.innerHTML = '';
   root.appendChild(el('div', { class: 'd-flex flex-column gap-3' }, [
     el('p', { class: 'text-muted small mb-0' }, [
-      'Examination rooms and their seating capacity. Choose the rooms for each exam cycle and allot the seating automatically on the ',
-      el('a', { href: '/duties' }, 'Invigilation Duties'), ' page. Students of one paper get at most one seat per desk, or two when a seat is kept empty between them; ',
+      'Choose which of these rooms an exam uses on the ',
+      el('a', { href: '/seating' }, 'Rooms & seats'), ' page. Students of one paper get at most one seat per desk, or two when a seat is kept empty between them; ',
       el('b', {}, 'Max per paper'), ' is the most students of one paper a room takes. Rooms are filled in the ', el('b', {}, 'Order'), ' shown (lowest first).',
     ]),
     importCard({ resource: 'rooms', label: 'rooms', onImported: refresh }),

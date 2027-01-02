@@ -1044,7 +1044,7 @@ class DutyService
                 'designation' => $s['designation'], 'email' => $s['email'], 'phone' => $s['phone'],
                 'department_name' => $s['department_name'], 'is_active' => (int) $s['is_active'],
                 'max_duties' => self::maxDuties($s['designation'], $roster),
-                // In the departments chosen in Rotation settings (0 = no department; none chosen = everyone).
+                // In the departments chosen in Duty rules (0 = no department; none chosen = everyone).
                 'in_rotation' => $roster['rotation_departments'] === null || in_array((int) ($s['department_id'] ?? 0), $roster['rotation_departments'], true),
                 'invigilator' => 0, 'reserve' => 0, 'total' => 0, 'duties' => [],
                 'deputy_centre' => $deputyOf[(int) $s['id']] ?? null,
@@ -1310,14 +1310,14 @@ class DutyService
                     'reserve' => self::canBeReserve($s['designation'], $roster)];
             }
             if (!$staff) {
-                throw new HttpException(422, 'NO_STAFF', 'Add staff in Admin > Duty Staff before generating duties');
+                throw new HttpException(422, 'NO_STAFF', 'Add staff in Setup > Duty staff before generating duties');
             }
-            // Optional: only staff of the departments chosen in Rotation settings (0 = no department).
+            // Optional: only staff of the departments chosen in Duty rules (0 = no department).
             if ($roster['rotation_departments'] !== null) {
                 $chosen = array_flip($roster['rotation_departments']);
                 $staff = array_filter($staff, fn ($s) => isset($chosen[$s['dept'] ?? 0]));
                 if (!$staff) {
-                    throw new HttpException(422, 'NO_STAFF_IN_DEPARTMENTS', 'No active staff in the departments chosen in Rotation settings. Choose other departments or clear the choice.');
+                    throw new HttpException(422, 'NO_STAFF_IN_DEPARTMENTS', 'No active staff in the departments chosen in Duty rules. Choose other departments or clear the choice.');
                 }
             }
             // Superintendent and Deputy Superintendents are on duty every day: never in the rotation.

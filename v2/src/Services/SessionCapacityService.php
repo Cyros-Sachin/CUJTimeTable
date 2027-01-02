@@ -14,7 +14,7 @@ use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
  * Seating capacity sheet per exam session, in the layout of the Exam Branch's "Seating Capacity"
  * workbook: one sheet per date + session with S.No, Building, Floor, Room / Qtr, Desk Capacity
  * ("32 * 2 = 64"), Seating Capacity, Students and "Alloted to" (one column per programme in the
- * room), plus a Summary sheet. Built from the saved seating and Admin > Rooms & Capacity.
+ * room), plus a Summary sheet. Built from the saved seating and Setup > Rooms.
  */
 class SessionCapacityService
 {

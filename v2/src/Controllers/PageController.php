@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Core\Auth;
+use App\Core\Pages;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\View;
@@ -41,65 +42,36 @@ class PageController
         Response::html(View::render('change-password', ['pageTitle' => 'Change Password', 'forced' => (int) $user['must_change_password'] === 1], false));
     }
 
-    public function dashboard(Request $request): void
+    /** Any screen listed in Pages that needs nothing more than a logged-in user of the right role. */
+    public function page(string $key, array $data = []): void
     {
         $user = self::requirePageLogin();
-        Response::html(View::render('dashboard', ['pageTitle' => 'Dashboard', 'activeNav' => 'dashboard', 'user' => $user]));
+        $page = Pages::get($key);
+        if (!in_array($user['role'], $page['roles'], true)) {
+            Response::forbiddenPage();
+        }
+        $page = array_merge($page, $data['page'] ?? []);
+        unset($data['page']);
+        Response::html(View::render($page['view'], ['page' => $page, 'pageTitle' => $page['title'], 'user' => $user] + $data));
     }
 
     public function entryForm(Request $request, array $params): void
     {
-        $user = self::requirePageLogin();
         $entryId = $params['id'] ?? null;
-        Response::html(View::render('entry-form', [
-            'pageTitle' => $entryId ? 'Edit Entry' : 'Add Entry',
-            'activeNav' => 'entries',
-            'user' => $user,
+        $this->page('paper-add', [
             'entryId' => $entryId,
-        ]));
-    }
-
-    public function datesheets(Request $request): void
-    {
-        $user = self::requirePageLogin();
-        Response::html(View::render('datesheet', ['pageTitle' => 'Date Sheet', 'activeNav' => 'datesheets', 'user' => $user]));
-    }
-
-    public function programDatesheet(Request $request): void
-    {
-        $user = self::requirePageLogin();
-        if (!in_array($user['role'], ['DEPT_COORDINATOR', 'EXAM_CELL'], true)) {
-            Response::forbiddenPage();
-        }
-        Response::html(View::render('program-datesheet', ['pageTitle' => 'Program Date Sheet', 'activeNav' => 'program-datesheet', 'user' => $user]));
-    }
-
-    public function consolidated(Request $request): void
-    {
-        $user = self::requirePageLogin();
-        if ($user['role'] !== 'EXAM_CELL') {
-            Response::forbiddenPage();
-        }
-        Response::html(View::render('consolidated', ['pageTitle' => 'Consolidated', 'activeNav' => 'consolidated', 'user' => $user]));
-    }
-
-    public function duties(Request $request): void
-    {
-        $user = self::requirePageLogin();
-        if ($user['role'] !== 'EXAM_CELL') {
-            Response::forbiddenPage();
-        }
-        Response::html(View::render('duties', ['pageTitle' => 'Invigilation Duties', 'activeNav' => 'duties', 'user' => $user]));
+            'page' => $entryId ? ['title' => 'Edit paper', 'hint' => 'Change the details and save.'] : [],
+        ]);
     }
 
     public function admin(Request $request, array $params): void
     {
-        $user = self::requirePageLogin();
-        if ($user['role'] !== 'EXAM_CELL') {
-            Response::forbiddenPage();
+        $key = 'setup-' . ($params['tab'] ?? '');
+        if (!isset(Pages::all()[$key])) {
+            self::requirePageLogin();
+            Response::redirect('/admin');
         }
-        $tab = $params['tab'] ?? 'departments';
-        Response::html(View::render('admin', ['pageTitle' => 'Admin', 'activeNav' => 'admin', 'user' => $user, 'tab' => $tab]));
+        $this->page($key);
     }
 
     public function logout(Request $request): void

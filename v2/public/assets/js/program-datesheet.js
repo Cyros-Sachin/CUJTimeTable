@@ -1,6 +1,7 @@
 import { apiGet, ApiError, buildQuery } from './api.js';
 import { toast, ddmmyyyy, el } from './ui.js';
 import { bindPdfDownload } from './pdf-options.js';
+import { setupCyclePicker } from './cycle.js';
 
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 
@@ -14,7 +15,7 @@ const qs = new URLSearchParams(location.search);
 // department_id / program_id: a number, ALL ('all'), or null (nothing picked yet)
 const idOrAll = (v) => (v === ALL ? ALL : (v ? Number(v) || null : null));
 const state = {
-  cycle_id: qs.get('cycle_id') ? Number(qs.get('cycle_id')) : null,
+  cycle_id: null,
   exam_type: qs.get('exam_type') === 'REAPPEAR' ? 'REAPPEAR' : 'REGULAR',
   department_id: idOrAll(qs.get('department_id')),
   program_id: idOrAll(qs.get('program_id')),
@@ -53,7 +54,7 @@ function scopeTitle() {
   const program = selectedProgram();
   if (program) return program.name;
   const dept = meta.departments.find((d) => d.id === state.department_id);
-  return dept ? `${dept.name} — All programs` : 'All departments — All programs';
+  return dept ? `${dept.name} — All programmes` : 'All departments — All programmes';
 }
 
 function pdfUrl(download) {
@@ -65,11 +66,8 @@ async function init() {
   meta = (await apiGet('/meta')).data;
 
   // Cycle
-  if (!state.cycle_id || !meta.cycles.some((c) => c.id === state.cycle_id)) state.cycle_id = meta.cycles[0]?.id ?? null;
-  fillSelect($('cycleSelect'), meta.cycles.map((c) => ({ value: c.id, label: `${c.title} – ${c.month_year}` })), 'Select exam cycle…');
-  if (state.cycle_id) $('cycleSelect').value = String(state.cycle_id);
-  $('cycleSelect').addEventListener('change', (e) => {
-    state.cycle_id = Number(e.target.value) || null;
+  state.cycle_id = setupCyclePicker(meta.cycles, (id) => {
+    state.cycle_id = id;
     pushState();
     refreshSummary();
   });
@@ -94,7 +92,7 @@ async function init() {
     fillSelect(deptSelect, [{ value: state.department_id ?? '', label: own ? own.name : (user.department?.name || 'My department') }], null);
     deptSelect.disabled = true;
   } else {
-    fillSelect(deptSelect, [{ value: ALL, label: 'All departments' }, ...meta.departments.map((d) => ({ value: d.id, label: d.name }))], 'Select a department…');
+    fillSelect(deptSelect, [{ value: ALL, label: 'All departments' }, ...meta.departments.map((d) => ({ value: d.id, label: d.name }))], 'Choose a department');
     if (state.department_id === ALL || (state.department_id && meta.departments.some((d) => d.id === state.department_id))) deptSelect.value = String(state.department_id);
     else state.department_id = null;
     deptSelect.addEventListener('change', (e) => {
@@ -126,9 +124,9 @@ function refreshProgramOptions() {
   const programs = state.department_id === ALL ? meta.programs
     : state.department_id ? meta.programs.filter((p) => p.department_id === state.department_id) : [];
   const options = programs.map((p) => ({ value: p.id, label: p.code ? `${p.name} (${p.code})` : p.name }));
-  if (programs.length) options.unshift({ value: ALL, label: 'All programs' });
+  if (programs.length) options.unshift({ value: ALL, label: 'All programmes' });
   fillSelect(select, options,
-    state.department_id ? (programs.length ? 'Select a program…' : 'No programs in this department') : 'Select a department first');
+    state.department_id ? (programs.length ? 'Choose a programme' : 'No programmes in this department') : 'Choose a department first');
   select.disabled = !state.department_id;
   if (state.program_id === ALL && programs.length) select.value = ALL;
   else if (state.program_id && programs.some((p) => p.id === state.program_id)) select.value = String(state.program_id);
@@ -150,7 +148,7 @@ async function refreshSummary() {
   updateButtons();
   if (!state.cycle_id || !state.program_id) {
     wrap.innerHTML = '';
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, !state.cycle_id ? 'Select an exam cycle.' : 'Select a program to see its semesters.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, !state.cycle_id ? 'No exam is open.' : 'Choose a department and programme to see its semesters.'));
     return;
   }
 
@@ -171,21 +169,21 @@ async function refreshSummary() {
   updateButtons();
   wrap.innerHTML = '';
   if (!rows.length) {
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No entries yet for this selection and exam type in the selected cycle.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No papers for this choice in this exam.'));
     return;
   }
 
   const semItem = (r) => el('li', {
     class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-3 py-2',
   }, [
-    el('div', { class: 'fw-semibold small' }, `Semester-${roman(r.semester)}`),
-    el('div', { class: 'text-muted', style: 'font-size:.8rem' }, `${r.course_count} course(s) · ${ddmmyyyy(r.first_date)} – ${ddmmyyyy(r.last_date)}`),
+    el('div', { class: 'fw-semibold' }, `Semester ${roman(r.semester)}`),
+    el('div', { class: 'text-muted' }, `${r.course_count} papers · ${ddmmyyyy(r.first_date)} – ${ddmmyyyy(r.last_date)}`),
   ]);
   const total = rows.reduce((n, r) => n + r.course_count, 0);
 
   if (typeof state.program_id === 'number') {
     wrap.appendChild(el('ul', { class: 'list-unstyled d-flex flex-column gap-2 mb-2' }, rows.map(semItem)));
-    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, `${rows.length} semester(s), ${total} course(s) in total.`));
+    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, `${rows.length} semesters, ${total} papers in total.`));
     return;
   }
 
@@ -201,7 +199,7 @@ async function refreshSummary() {
       lastDept = r.department_id;
     }
     if (r.program_id !== lastProg) {
-      wrap.appendChild(el('div', { class: 'fw-semibold small mt-2 mb-1' }, r.program_name));
+      wrap.appendChild(el('div', { class: 'fw-semibold mt-2 mb-1' }, r.program_name));
       list = el('ul', { class: 'list-unstyled d-flex flex-column gap-2 mb-2 ms-2' }, []);
       wrap.appendChild(list);
       lastProg = r.program_id;
@@ -209,7 +207,7 @@ async function refreshSummary() {
     list.appendChild(semItem(r));
   });
   wrap.appendChild(el('p', { class: 'text-muted small mb-0 mt-2' },
-    `${deptCount} department(s), ${progCount} program(s), ${rows.length} semester group(s), ${total} course(s) in total.`));
+    `${deptCount} departments, ${progCount} programmes, ${rows.length} semester sheets, ${total} papers in total.`));
 }
 
 function previewPdf() {

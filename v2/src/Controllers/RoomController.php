@@ -13,7 +13,7 @@ use App\Services\AuditService;
 use App\Services\DutyService;
 use App\Services\RoomService;
 
-/** Admin > Rooms & Capacity, and the rooms + automatic seating of an exam cycle (EXAM_CELL only). */
+/** Setup > Rooms, and the rooms + automatic seating of an exam cycle (EXAM_CELL only). */
 class RoomController
 {
     public function index(Request $request): void

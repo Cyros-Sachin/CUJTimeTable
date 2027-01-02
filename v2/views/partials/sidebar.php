@@ -1,40 +1,37 @@
 <?php
-/** @var string $activeNav */
-/** @var array|null $user */
+/** @var array $page */
+/** @var array $user */
 
-$items = [
-    ['nav' => 'dashboard', 'href' => '/dashboard', 'icon' => 'bi-speedometer2', 'label' => 'Dashboard', 'roles' => ['DEPT_COORDINATOR', 'EXAM_CELL']],
-    ['nav' => 'entries', 'href' => '/entries/new', 'icon' => 'bi-file-earmark-plus', 'label' => 'Add Entry', 'roles' => ['DEPT_COORDINATOR', 'EXAM_CELL']],
-    ['nav' => 'datesheets', 'href' => '/datesheets', 'icon' => 'bi-calendar3', 'label' => 'Date Sheet', 'roles' => ['DEPT_COORDINATOR', 'EXAM_CELL']],
-    ['nav' => 'program-datesheet', 'href' => '/datesheets/program', 'icon' => 'bi-journal-text', 'label' => 'Program Date Sheet', 'roles' => ['DEPT_COORDINATOR', 'EXAM_CELL']],
-    ['nav' => 'consolidated', 'href' => '/consolidated', 'icon' => 'bi-table', 'label' => 'Consolidated', 'roles' => ['EXAM_CELL']],
-    ['nav' => 'duties', 'href' => '/duties', 'icon' => 'bi-person-badge', 'label' => 'Invigilation Duties', 'roles' => ['EXAM_CELL']],
-    ['nav' => 'admin', 'href' => '/admin', 'icon' => 'bi-gear', 'label' => 'Admin', 'roles' => ['EXAM_CELL']],
-];
+use App\Core\Pages;
+
+$menu = Pages::menu($user['role']);
+$current = $page['parent'] ?: $page['key'];
+$link = static function (string $key, array $p) use ($current): string {
+    $on = $key === $current;
+    return '<a class="nav-link-app' . ($on ? ' active' : '') . '" href="' . e($p['path']) . '"' . ($on ? ' aria-current="page"' : '') . '>'
+        . '<i class="bi ' . e($p['icon']) . '" aria-hidden="true"></i><span>' . e($p['label']) . '</span></a>';
+};
 ?>
 <aside class="app-sidebar" id="appSidebar">
-  <div class="p-3 border-bottom">
-    <div class="fw-bold text-primary" style="color: var(--cuj-primary)!important;">CUJ Date Sheet</div>
-    <div class="text-muted small">Exam Automation</div>
-  </div>
-  <nav class="d-flex flex-column gap-1 p-2">
-    <?php foreach ($items as $item): if ($user && !in_array($user['role'], $item['roles'], true)) continue; ?>
-      <a class="nav-link-app <?= $activeNav === $item['nav'] ? 'active' : '' ?>" href="<?= e($item['href']) ?>">
-        <i class="bi <?= e($item['icon']) ?>"></i> <?= e($item['label']) ?>
-      </a>
-    <?php endforeach; ?>
+  <a class="brand" href="/dashboard">
+    <span class="brand-hi" lang="hi">जम्मू केंद्रीय विश्वविद्यालय</span>
+    <span class="brand-en">CUJ Examinations</span>
+  </a>
+  <nav aria-label="Main menu">
+    <?php if ($user['role'] !== 'EXAM_CELL'): // a coordinator has five pages: one flat list ?>
+      <?php foreach ($menu as $key => $p): ?><?= $link($key, $p) ?><?php endforeach; ?>
+    <?php else: ?>
+      <?= $link('home', $menu['home']) ?>
+      <?php foreach (Pages::SECTIONS as $slug => $section): ?>
+      <details class="nav-section" name="menu" <?= $page['section'] === $slug ? 'open' : '' ?>>
+        <summary><i class="bi <?= e($section['icon']) ?>" aria-hidden="true"></i><span><?= e($section['label']) ?></span><i class="bi bi-chevron-down nav-caret" aria-hidden="true"></i></summary>
+        <div class="nav-sub">
+          <?php foreach ($menu as $key => $p): if (($p['section'] ?? null) !== $slug) continue; ?><?= $link($key, $p) ?><?php endforeach; ?>
+        </div>
+      </details>
+      <?php endforeach; ?>
+      <?= $link('setup', $menu['setup']) ?>
+    <?php endif; ?>
   </nav>
-  <?php if ($user): ?>
-  <div class="mt-auto p-3 border-top small text-muted">
-    <div class="fw-semibold text-dark"><?= e($user['name']) ?></div>
-    <div><?= e($user['department_name'] ?? 'Exam Cell') ?></div>
-  </div>
-  <?php endif; ?>
 </aside>
 <div class="sidebar-backdrop d-none" id="sidebarBackdrop"></div>
-<script>
-  document.getElementById('sidebarBackdrop')?.addEventListener('click', () => {
-    document.getElementById('appSidebar').classList.remove('open');
-    document.getElementById('sidebarBackdrop').classList.add('d-none');
-  });
-</script>

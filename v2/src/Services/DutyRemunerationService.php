@@ -85,7 +85,7 @@ class DutyRemunerationService
         }
         $email = trim((string) ($person['email'] ?? ''));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            throw new HttpException(422, 'NO_EMAIL', "{$person['name']} has no valid email address. Add it in Admin > Duty Staff.");
+            throw new HttpException(422, 'NO_EMAIL', "{$person['name']} has no valid email address. Add it in Setup > Duty staff.");
         }
 
         $form = self::form($person, $withReserve);

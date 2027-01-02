@@ -1,12 +1,13 @@
-// Invigilation duties (Exam Cell): rotation settings, generate, manual add / replace / swap / remove,
-// per-slot overrides, staff unavailability, publish, and exports.
+// Seating, invigilation duties, letters and reports (Exam Cell). Each job has its own page
+// (see App\Core\Pages); they all work on the same duty overview of one exam, so they share this
+// script. load() draws only the parts whose element is on the page (PARTS, near the end).
 
 import { apiGet, apiSend, apiUpload, ApiError, buildQuery } from './api.js';
 import { toast, confirmDialog, ddmmyyyy, el, clearFieldErrors, fieldErrorsFrom } from './ui.js';
 import { downloadPdfWithOptions, todayIso } from './pdf-options.js';
+import { setupCyclePicker } from './cycle.js';
 
-const qs = new URLSearchParams(location.search);
-let cycleId = qs.get('cycle_id') ? Number(qs.get('cycle_id')) : null;
+let cycleId = null;
 let overview = null;
 let timeSlots = [];
 let staffList = [];
@@ -36,7 +37,7 @@ async function withConflictConfirm(run, successMessage) {
     }
     const warnings = (err.fields && err.fields.warnings) || [err.message];
     const ok = await confirmDialog({
-      title: 'Assign anyway?',
+      title: 'Give this duty anyway?',
       message: `${warnings.join('. ')}. Assign anyway?`,
       confirmLabel: 'Assign anyway',
     });
@@ -130,7 +131,7 @@ async function pickStaffForSlot(slot, title, role = 'INVIGILATOR') {
       ...(role === 'RESERVE' && c.reserve_limit_reached ? [{ text: `Already ${c.reserve_duties} reserve duty`, cls: 'chip-reappear' }] : []),
     ],
   }));
-  return pick({ title, items, emptyText: 'No active staff. Add staff in Admin > Duty Staff.' });
+  return pick({ title, items, emptyText: 'No active staff. Add them in Setup > Duty staff.' });
 }
 
 // ---- Actions ----------------------------------------------------------------------------
@@ -226,7 +227,7 @@ async function editSeating(slot) {
     try {
       await apiSend('PUT', '/duties/seating', { cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id, rooms });
       bootstrap.Modal.getOrCreateInstance(m).hide();
-      toast(rooms.length ? `Seating saved: ${rooms.length} room(s). Regenerate to post teachers room-wise.` : 'Seating cleared');
+      toast(rooms.length ? `Seating saved: ${rooms.length} room(s). Make the duties again to place teachers in these rooms.` : 'Seating cleared');
       await load();
     } catch (err) {
       q('error').textContent = err instanceof ApiError && err.fields ? Object.values(err.fields).join(' · ') : errorMessage(err, 'Could not save the seating');
@@ -292,7 +293,7 @@ async function uploadSeating(file) {
     out.appendChild(el('div', { class: `alert ${check.mismatches.length ? 'alert-warning' : 'alert-info'} py-2 small mb-2` }, lines));
     if (!ok) return;
     const res = await send(false);
-    toast(`Seating saved for ${res.slots} session(s). Regenerate the rotation to post teachers room-wise.`);
+    toast(`Seating saved for ${res.slots} session(s). Make the duties again to place teachers in these rooms.`);
     await load();
   } catch (err) {
     if (err instanceof ApiError && err.rows && err.rows.length) {
@@ -331,7 +332,7 @@ async function swapDuty(slot, a) {
 async function removeDuty(slot, a) {
   const ok = await confirmDialog({
     title: 'Remove duty',
-    message: `Remove ${a.name} from ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}? The slot will be short until someone else is added or the rotation is regenerated.`,
+    message: `Remove ${a.name} from ${ddmmyyyy(slot.exam_date)} ${slot.time_slot_label}? The place stays empty until you add someone or make the duties again.`,
     confirmLabel: 'Remove', danger: true,
   });
   if (!ok) return;
@@ -347,7 +348,7 @@ async function removeDuty(slot, a) {
 async function setOverride(slot, value) {
   try {
     await apiSend('PUT', '/duties/slots', { cycle_id: cycleId, exam_date: slot.exam_date, time_slot_id: slot.time_slot_id, required: value });
-    toast(value === null ? 'Slot reset to the computed number' : 'Invigilators needed updated');
+    toast(value === null ? 'Back to the calculated number' : 'Number of teachers changed');
     await load();
   } catch (err) {
     toast(errorMessage(err, 'Could not update the slot'), 'error');
@@ -358,9 +359,9 @@ async function generate() {
   const hasDuties = overview && overview.totals.assigned > 0;
   if (hasDuties) {
     const ok = await confirmDialog({
-      title: 'Regenerate rotation',
-      message: 'Auto-assigned duties will be rebuilt from the rotation. Duties you added, replaced or swapped by hand are kept.',
-      confirmLabel: 'Regenerate',
+      title: 'Make the duties again?',
+      message: 'The automatic duties will be given out afresh. Duties you added, replaced or swapped by hand are kept.',
+      confirmLabel: 'Make duties again',
     });
     if (!ok) return;
   }
@@ -369,14 +370,14 @@ async function generate() {
   try {
     const res = await apiSend('POST', '/duties/generate', { cycle_id: cycleId });
     const r = res.data;
-    toast(`${r.assigned} duties assigned across ${r.slots} slots${r.kept_manual ? `, ${r.kept_manual} manual kept` : ''}`);
+    toast(`${r.assigned} duties given in ${r.slots} sessions${r.kept_manual ? `. ${r.kept_manual} changed by hand were kept` : ''}`);
     if (r.raised_caps && r.raised_caps.length) {
       toast(`Staff ran out, limits raised: ${r.raised_caps.map((c) => `${c.designation} ${c.from} → ${c.to}`).join(', ')}`, 'warning');
     }
-    if (r.shortfall > 0) toast(`${r.shortfall} duties could not be filled — not enough eligible staff`, 'warning');
+    if (r.shortfall > 0) toast(`${r.shortfall} places are still empty: not enough staff are free. Add staff or raise the limits in Duty rules.`, 'warning');
     await load();
   } catch (err) {
-    toast(errorMessage(err, 'Could not generate the rotation'), 'error');
+    toast(errorMessage(err, 'Could not make the duties'), 'error');
   } finally {
     btn.disabled = false;
   }
@@ -385,16 +386,16 @@ async function generate() {
 async function togglePublish() {
   const publish = !isPublished();
   const ok = await confirmDialog({
-    title: publish ? 'Publish roster' : 'Unpublish roster',
+    title: publish ? 'Publish the duty chart?' : 'Unpublish the duty chart?',
     message: publish
-      ? 'Publishing locks the roster and removes the DRAFT watermark from the PDFs. Published rosters also count towards future rotations.'
-      : 'Unpublishing makes the roster editable again. PDFs will show the DRAFT watermark until it is published again.',
+      ? 'The chart is locked and the DRAFT mark is removed from the PDFs, so letters can be sent. These duties also count when duties are shared out in later exams. You can unpublish it again.'
+      : 'You can change the duties again. PDFs will show the DRAFT mark until you publish.',
     confirmLabel: publish ? 'Publish' : 'Unpublish',
   });
   if (!ok) return;
   try {
     await apiSend('PATCH', '/duties/status', { cycle_id: cycleId, status: publish ? 'PUBLISHED' : 'DRAFT' });
-    toast(publish ? 'Roster published' : 'Roster unpublished');
+    toast(publish ? 'Duty chart published' : 'Duty chart unpublished');
     await load();
   } catch (err) {
     toast(errorMessage(err, 'Could not change the status'), 'error');
@@ -403,91 +404,92 @@ async function togglePublish() {
 
 // ---- Rendering ----------------------------------------------------------------------------
 
-function renderHeader() {
+function renderStatus() {
   const r = overview.roster;
-  $('rosterStatus').innerHTML = '';
-  $('rosterStatus').appendChild(r.status === 'PUBLISHED'
-    ? el('span', { class: 'chip chip-open' }, [el('i', { class: 'bi bi-lock-fill me-1' }), 'Published'])
-    : el('span', { class: 'chip chip-reappear' }, 'Draft'));
-  if (r.generated_at) {
-    $('rosterStatus').appendChild(el('span', { class: 'small text-muted ms-2' }, `Generated ${ddmmyyyy(r.generated_at.slice(0, 10))} ${r.generated_at.slice(11, 16)}`));
+  const box = $('rosterStatus');
+  box.innerHTML = '';
+  box.appendChild(isPublished()
+    ? el('span', { class: 'chip chip-open' }, [el('i', { class: 'bi bi-lock-fill me-1' }), 'Duties published'])
+    : el('span', { class: 'chip chip-reappear' }, overview.totals.assigned ? 'Duties not published yet' : 'Duties not made yet'));
+  if (r.generated_at && $('slotsWrap')) {
+    box.appendChild(el('div', { class: 'small text-muted mt-1' }, `Made on ${ddmmyyyy(r.generated_at.slice(0, 10))} at ${r.generated_at.slice(11, 16)}`));
   }
 
-  $('generateBtn').disabled = isPublished();
+  // Say why a page cannot be used right now, and where to change that.
+  const notice = $('lockNotice');
+  if (!notice) return;
+  notice.innerHTML = '';
+  const show = (text, label) => notice.appendChild(el('div', { class: 'notice warn' }, [
+    el('span', {}, text), el('a', { href: '/duties', class: 'btn btn-sm btn-outline-secondary' }, label),
+  ]));
+  if ($('loadWrap') || $('remWrap')) {
+    if (!isPublished()) show('You can send emails after the duty chart is published.', 'Open duty chart');
+  } else if (!$('unavailWrap') && isPublished()) {
+    show('The duty chart is published, so this page is locked. Unpublish it to make changes.', 'Open duty chart');
+  }
+}
+
+function renderChartActions() {
+  const made = overview.totals.assigned > 0;
+  const gen = $('generateBtn');
+  gen.textContent = made ? 'Make duties again' : 'Make duties';
+  gen.disabled = false;
+  gen.className = `btn ${made ? 'btn-outline-secondary' : 'btn-primary'}${isPublished() ? ' d-none' : ''}`;
   const pub = $('publishBtn');
-  pub.innerHTML = '';
-  pub.append(el('i', { class: `bi ${isPublished() ? 'bi-unlock' : 'bi-check2-circle'} me-1` }), isPublished() ? 'Unpublish' : 'Publish');
+  pub.textContent = isPublished() ? 'Unpublish to make changes' : 'Publish';
+  pub.disabled = false;
+  pub.className = `btn ${made && !isPublished() ? 'btn-primary' : 'btn-outline-secondary'}`;
 
-  const hasDuties = overview.totals.assigned > 0;
   const q = buildQuery({ cycle_id: cycleId });
-  [['exportExcel', `/api/duties/excel${q}`], ['chartPdf', `/api/duties/chart-pdf${q}`], ['attendancePdf', `/api/duties/attendance-pdf${q}`], ['attendanceExcel', `/api/duties/attendance-excel${q}`], ['lettersPdf', `/api/duties/letters-pdf${q}`]].forEach(([id, href]) => {
-    const a = $(id);
-    a.href = hasDuties ? href : '#';
-    a.classList.toggle('disabled', !hasDuties);
+  [['exportExcel', `/api/duties/excel${q}`], ['chartPdf', `/api/duties/chart-pdf${q}`]].forEach(([id, href]) => {
+    $(id).href = made ? href : '#';
+    $(id).classList.toggle('disabled', !made);
   });
+}
 
-  // Settings form
+function renderSettingsForm() {
+  const r = overview.roster;
   const f = $('settingsForm');
-  f.students_per_invigilator.value = r.students_per_invigilator;
-  f.min_per_slot.value = r.min_per_slot;
-  f.reserve_per_slot.value = r.reserve_per_slot;
+  ['students_per_invigilator', 'min_per_slot', 'reserve_per_slot', 'max_per_day', 'max_duties_asst', 'max_duties_assoc', 'max_duties_prof',
+    'room_threshold', 'per_room_small', 'per_room_large'].forEach((k) => { f[k].value = r[k]; });
   f.max_reserve_per_person.value = r.max_reserve_per_person ?? 1;
   f.reappear_centre.value = r.reappear_centre ?? '';
-  f.max_per_day.value = r.max_per_day;
-  f.max_duties_asst.value = r.max_duties_asst;
-  f.max_duties_assoc.value = r.max_duties_assoc;
-  f.max_duties_prof.value = r.max_duties_prof;
-  f.room_threshold.value = r.room_threshold;
-  f.per_room_small.value = r.per_room_small;
-  f.per_room_large.value = r.per_room_large;
   f.exclude_own_department.checked = !!r.exclude_own_department;
   f.auto_raise_caps.checked = r.auto_raise_caps === undefined ? true : !!r.auto_raise_caps;
   f.reserve_asst_assoc_only.checked = r.reserve_asst_assoc_only === undefined ? true : !!r.reserve_asst_assoc_only;
   const raised = [['Assistant Professor', r.max_duties_asst, r.raised_asst], ['Associate Professor', r.max_duties_assoc, r.raised_assoc], ['Professor', r.max_duties_prof, r.raised_prof]]
     .filter(([, base, up]) => base > 0 && up > 0).map(([d, base, up]) => `${d} ${base} → ${base + up}`);
-  $('raisedCapsNote').textContent = raised.length ? `Raised by the last generation: ${raised.join(', ')}` : '';
+  $('raisedCapsNote').textContent = raised.length ? `Raised when the duties were last made: ${raised.join(', ')}` : '';
   renderRotationDepartments(r.rotation_departments || null);
   [...f.elements].forEach((input) => { input.disabled = isPublished(); });
-  $('seatingTemplate').href = `/api/duties/seating/template${q}`;
-  $('seatingUploadBtn').disabled = isPublished();
-}
-
-function stat(label, value, hint, danger) {
-  return el('div', { class: 'col-6 col-md-3' }, el('div', { class: 'card-surface stat-card h-100' }, [
-    el('div', { class: 'stat-label' }, label),
-    el('div', { class: `stat-value${danger ? ' text-danger' : ''}` }, String(value)),
-    hint ? el('div', { class: 'small text-muted' }, hint) : '',
-  ]));
 }
 
 function renderStats() {
   const t = overview.totals;
   const short = t.shortfall + t.reserve_shortfall + (t.deputy_shortfall || 0);
+  const fact = (label, value, bad) => el('div', {}, [el('dt', {}, label), el('dd', bad ? { class: 'bad' } : {}, String(value))]);
   $('statsRow').innerHTML = '';
   $('statsRow').append(
-    stat('Exam slots', t.slots, `${t.slots_with_seating} with seating · ${t.rooms} rooms · ${t.centres || 0} centre-sessions`),
-    stat('Duties assigned', t.assigned, `of ${t.required + t.reserve_required} needed (incl. ${t.reserve_required} reserve)${t.deputy_shortfall ? ` · ${t.deputy_shortfall} centre(s) without deputy` : ''}`),
-    stat('Staff on duty', `${t.staff_on_duty} / ${t.active_staff}`, t.active_staff ? `load ${t.min_load}–${t.max_load} per person` : 'no active staff'),
-    stat('Unfilled', short, short ? 'not enough eligible staff' : 'all slots covered', short > 0),
+    fact('Places still empty', short, short > 0),
+    fact('Duties given', `${t.assigned} of ${t.required + t.reserve_required}`),
+    fact('Staff on duty', `${t.staff_on_duty} of ${t.active_staff}`),
+    fact('Duties per person', t.active_staff ? `${t.min_load} to ${t.max_load}` : '0'),
+    ...(t.deputy_shortfall ? [fact('Centres without a deputy', t.deputy_shortfall, true)] : []),
   );
+  $('statsNote').textContent = `${t.slots} sessions with ${t.rooms} room sittings in all. The duties needed include ${t.reserve_required} reserves.`;
 
   const alerts = $('alertWrap');
   alerts.innerHTML = '';
-  if (!t.active_staff) {
-    alerts.appendChild(el('div', { class: 'alert alert-warning py-2' }, ['No active staff yet. ', el('a', { href: '/admin/staff' }, 'Add duty staff'), ' before generating the rotation.']));
-  }
-  if (!overview.slots.length) {
-    alerts.appendChild(el('div', { class: 'alert alert-info py-2' }, 'This exam cycle has no scheduled exams yet, so there are no duty slots.'));
-  }
+  const note = (text, warn, href, label) => alerts.appendChild(el('div', { class: `notice${warn ? ' warn' : ''}` }, [
+    el('span', {}, text), href ? el('a', { href, class: 'btn btn-sm btn-outline-secondary' }, label) : '',
+  ]));
+  if (!overview.slots.length) { note('This exam has no papers yet, so there are no duties to give.', true, '/datesheets', 'All papers'); return; }
+  if (!t.active_staff) note('There are no active staff to give duties to.', true, '/admin/staff', 'Add duty staff');
   const noSeating = overview.slots.filter((s) => !s.has_seating).length;
-  if (overview.slots.length && noSeating) {
-    alerts.appendChild(el('div', { class: 'alert alert-info py-2' },
-      `${noSeating} of ${overview.slots.length} sessions have no seating allotment yet; they use the students-per-invigilator estimate. Upload the seating or click "Seating" on a session.`));
-  }
-  if (overview.orphans.length) {
-    alerts.appendChild(el('div', { class: 'alert alert-warning py-2' },
-      `${overview.orphans.length} duty(ies) are in slots that no longer have exams (the date sheet changed). Regenerate to clean them up.`));
-  }
+  if (noSeating) note(`${noSeating} of ${overview.slots.length} sessions have no rooms yet. Their number of teachers is only an estimate.`, true, '/seating', 'Allot rooms & seats');
+  if (overview.orphans.length) note(`The date sheet has changed: ${overview.orphans.length} duties are in sessions that no longer exist. Make the duties again to clear them.`, true);
+  if (isPublished()) note('Published. The next step is to send everyone their duty letter.', false, '/duties/letters', 'Duty letters');
+  else if (t.assigned && !short && !noSeating) note('Every place is filled. Check the chart, then publish it.', false);
 }
 
 function dutyChip(slot, a) {
@@ -540,14 +542,14 @@ async function pickWholeExamStaff(title) {
       ...(l.total ? [{ text: `${l.total} dut${l.total === 1 ? 'y' : 'ies'} (will be removed)`, cls: 'chip-neutral' }] : []),
     ],
   }));
-  return pick({ title, items, emptyText: 'No active staff. Add staff in Admin > Duty Staff.' });
+  return pick({ title, items, emptyText: 'No active staff. Add them in Setup > Duty staff.' });
 }
 
 async function setWholeExamRole(url, body, okMessage) {
   try {
     const res = await apiSend('PUT', url, { cycle_id: cycleId, ...body });
     const removed = res.data.removed_duties || 0;
-    toast(removed ? `${okMessage} ${removed} invigilation/reserve duty(ies) removed; regenerate to refill them.` : okMessage, removed ? 'warning' : 'success');
+    toast(removed ? `${okMessage} ${removed} invigilation/reserve duty(ies) removed; make the duties again to fill those places.` : okMessage, removed ? 'warning' : 'success');
     await load();
   } catch (err) {
     toast(errorMessage(err, 'Could not save'), 'error');
@@ -586,10 +588,9 @@ function renderRoles() {
 
   wrap.append(
     el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
-      el('h3', { class: 'h6 fw-semibold mb-0' }, 'Superintendent & Deputy Superintendents'),
-      el('span', { class: 'small text-muted' }, 'One person each for the whole examination, the same every day. They get no invigilation or reserve duty.'),
+      el('span', { class: 'small text-muted' }, 'The same person every day. They get no other duty.'),
     ]),
-    centres.length ? '' : el('p', { class: 'small text-muted mb-2' }, 'Centres appear here once the seating is uploaded (one Deputy Superintendent per centre).'),
+    centres.length ? '' : el('p', { class: 'small text-muted mb-2' }, 'Centres appear here after rooms and seats are allotted.'),
     el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
       el('thead', {}, el('tr', {}, ['Role', 'Covers', 'Person', ''].map((h) => el('th', {}, h)))),
       el('tbody', {}, rows),
@@ -627,7 +628,7 @@ function invigilatorsCell(s) {
     const short = rooms.reduce((n, r) => n + r.shortfall, 0);
     blocks.push(el('div', { class: 'centre-title' }, [centre || 'Rooms',
       el('span', { class: 'text-muted fw-normal' }, ` · ${rooms.length} rooms · ${rooms.reduce((n, r) => n + r.students, 0)} students`),
-      short ? el('span', { class: 'text-danger ms-1' }, `· ${short} short`) : '']));
+      short ? el('span', { class: 'text-danger ms-1' }, `· ${short} empty`) : '']));
     blocks.push(el('div', { class: 'room-grid' }, rooms.map(roomCard)));
   });
   if (s.unroomed.length) {
@@ -668,17 +669,16 @@ function renderReappear() {
   const assigned = list.reduce((n, s) => n + s.invigilators.length, 0);
   const empty = list.filter((s) => !s.invigilators.length).length;
   wrap.append(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
-    el('h3', { class: 'h6 fw-semibold mb-0' }, ['Re-appear examinations ', el('span', { class: 'chip chip-reappear ms-1' }, 'Manual duties')]),
     el('span', { class: 'small text-muted' }, list.length
-      ? `${list.length} session(s) · ${list.reduce((n, s) => n + s.total_students, 0)} students · ${assigned} duty(ies) assigned${empty ? ` · ${empty} session(s) without an invigilator` : ''}. Generate rotation does not change these.`
+      ? `${list.length} session(s) · ${list.reduce((n, s) => n + s.total_students, 0)} students · ${assigned} duty(ies) assigned${empty ? ` · ${empty} session(s) without an invigilator` : ''}. `
       : ''),
   ]));
   if (!list.length) {
     const together = overview.roster.reappear_with_regular && (overview.reappear_papers || {}).papers;
     wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, together
-      ? 'Re-appear students are seated along with the regular students, and the invigilators of those rooms cover them. Change this on the Seating tab.'
+      ? 'Re-appear students are seated along with the regular students, and the invigilators of those rooms cover them. Change this on the Rooms & seats page.'
         + (overview.reappear_kept ? ` ${overview.reappear_kept} duty(ies) assigned by hand earlier are kept but not used; they come back if you choose Separate.` : '')
-      : 'No re-appear papers in this exam cycle.'));
+      : 'There are no re-appear papers in this exam.'));
     return;
   }
   const rows = list.map((s) => el('tr', {}, [
@@ -736,9 +736,9 @@ function sessionNav(slots) {
         return el('button', {
           type: 'button',
           class: `btn btn-sm ${on ? 'btn-primary' : (short ? 'btn-outline-danger' : 'btn-outline-secondary')}`,
-          title: `${ddmmyyyy(s.exam_date)} ${s.time_slot_label} · ${s.total_students} students${short ? ` · ${short} short` : ''}`,
+          title: `${ddmmyyyy(s.exam_date)} ${s.time_slot_label} · ${s.total_students} students${short ? ` · ${short} empty` : ''}`,
           onclick: () => { slotView.key = slotKey(s); slotView.all = false; $('slotSearch').value = ''; renderSlots(); },
-        }, [sessionShort(s).slice(0, 3), short ? el('span', { class: 'ms-1 fw-semibold' }, `!${short}`) : '']);
+        }, [sessionShort(s), short ? el('span', { class: 'ms-1 fw-semibold' }, `(${short})`) : '']);
       })),
     ]));
   });
@@ -763,9 +763,9 @@ function sessionNav(slots) {
         el('button', { type: 'button', class: 'btn btn-outline-secondary', disabled: slotView.all || idx >= slots.length - 1 ? 'disabled' : undefined, onclick: () => go(1) }, ['Next ', el('i', { class: 'bi bi-chevron-right' })]),
       ]),
       el('div', { class: 'd-flex flex-wrap align-items-center gap-3' }, [
-        el('span', { class: `small ${gaps ? 'text-danger fw-semibold' : 'text-success'}` }, gaps ? `${gaps} of ${slots.length} sessions have gaps` : `All ${slots.length} sessions covered`),
+        el('span', { class: `small ${gaps ? 'text-danger fw-semibold' : 'text-success'}` }, gaps ? `${gaps} of ${slots.length} sessions have empty places (number in brackets)` : `All ${slots.length} sessions are full`),
         toggle('slotShowAll', 'Show all sessions', 'all'),
-        slotView.all ? toggle('slotGapsOnly', 'Only sessions with gaps', 'gapsOnly') : '',
+        slotView.all ? toggle('slotGapsOnly', 'Only with empty places', 'gapsOnly') : '',
       ]),
     ]),
     el('div', { class: 'session-nav' }, days),
@@ -786,11 +786,11 @@ function sessionCard(s) {
         disabled: isPublished() ? 'disabled' : undefined, onclick: () => editSeating(s),
       }, [el('i', { class: 'bi bi-grid-3x3-gap me-1' }), s.has_seating ? `${s.rooms.length} rooms` : 'Seating']),
       el('div', { class: 'd-flex align-items-center gap-2 small' }, [el('span', { class: 'text-muted' }, 'Invigilators needed'), requiredCell(s)]),
-      el('div', { class: 'ms-auto' }, short > 0 ? el('span', { class: 'chip chip-reappear' }, `${short} short`) : el('span', { class: 'chip chip-open' }, [el('i', { class: 'bi bi-check-circle me-1' }), 'Covered'])),
+      el('div', { class: 'ms-auto' }, short > 0 ? el('span', { class: 'chip chip-reappear' }, `${short} empty`) : el('span', { class: 'chip chip-open' }, [el('i', { class: 'bi bi-check-circle me-1' }), 'Full'])),
     ]),
     el('div', { class: 'row g-3' }, [
       el('div', { class: 'col-12 col-xl-9' }, invigilatorsCell(s)),
-      el('div', { class: 'col-12 col-xl-3' }, [el('div', { class: 'centre-title' }, 'Deputy Supdt. / Reserves'), ...centresCell(s)]),
+      el('div', { class: 'col-12 col-xl-3' }, [el('div', { class: 'centre-title' }, 'Deputies and reserves'), ...centresCell(s)]),
     ]),
   ]);
 }
@@ -800,7 +800,7 @@ function renderSlots() {
   wrap.innerHTML = '';
   const slots = overview.slots;
   if (!slots.length) {
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No exam slots in this cycle.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No exam sessions yet.'));
     return;
   }
   if (!slots.some((s) => slotKey(s) === slotView.key)) {
@@ -814,7 +814,7 @@ function renderSlots() {
     note = shown.length ? `${shown.length} session(s) with “${q}”` : `Nobody matching “${q}” is on duty.`;
   } else if (slotView.all) {
     shown = slotView.gapsOnly ? slots.filter((s) => slotShort(s) > 0) : slots;
-    if (!shown.length) note = 'No session has gaps.';
+    if (!shown.length) note = 'No session has empty places.';
   } else {
     shown = slots.filter((s) => slotKey(s) === slotView.key);
   }
@@ -829,28 +829,6 @@ function applySearch() {
   document.querySelectorAll('#slotsWrap [data-search]').forEach((n) => {
     n.classList.toggle('opacity-25', !!q && !n.dataset.search.includes(q));
   });
-}
-
-/** Counts on the tabs: sessions with gaps, re-appear sessions without an invigilator, missing superintendents. */
-function renderTabBadges() {
-  const set = (id, n, title) => {
-    const b = $(id);
-    b.textContent = n ? String(n) : '';
-    b.title = n ? title : '';
-  };
-  set('badge-chart', overview.slots.filter((s) => slotShort(s) > 0).length, 'sessions with gaps');
-  set('badge-reappear', (overview.reappear || []).filter((s) => !s.invigilators.length).length, 're-appear sessions without an invigilator');
-  const missing = (overview.superintendent ? 0 : 1) + (overview.centre_deputies || []).filter((c) => c.in_use && !c.deputy).length;
-  set('badge-roles', missing, 'roles not assigned');
-  set('badge-seating', overview.slots.filter((s) => !s.has_seating).length, 'sessions without seating');
-}
-
-/** Keep the open tab across reloads. */
-function initTabs() {
-  const saved = localStorage.getItem('duties.tab');
-  const btn = saved && document.querySelector(`#dutyTabs [data-tab="${saved}"]`);
-  if (btn) bootstrap.Tab.getOrCreateInstance(btn).show();
-  document.querySelectorAll('#dutyTabs [data-tab]').forEach((b) => b.addEventListener('shown.bs.tab', () => localStorage.setItem('duties.tab', b.dataset.tab)));
 }
 
 // ---- Emailing duty letters -------------------------------------------------------------
@@ -868,7 +846,7 @@ const needsLetter = (l) => hasLetter(l) && hasEmail(l)
 
 /** Chip for an email log status s = {status, sent_at, email, error, changed} of staff_load row l. */
 function emailStatusChip(l, s) {
-  if (!hasEmail(l)) return el('span', { class: 'chip chip-neutral', title: 'Add an email address in Admin > Duty Staff' }, 'No email');
+  if (!hasEmail(l)) return el('span', { class: 'chip chip-neutral', title: 'Add an email address in Setup > Duty staff' }, 'No email');
   if (!s.status) return el('span', { class: 'chip chip-neutral' }, 'Not sent');
   if (s.status === 'FAILED') return el('span', { class: 'chip chip-reappear text-danger', title: `${shortStamp(s.sent_at)}: ${s.error || 'Sending failed'}` }, 'Failed');
   if (s.changed) return el('span', { class: 'chip chip-reappear', title: `Sent ${shortStamp(s.sent_at)} to ${s.email}. Duties changed since then, send again.` }, 'Changed since sent');
@@ -880,7 +858,7 @@ const letterStatusChip = (l) => (hasLetter(l) ? emailStatusChip(l, l.letter_emai
 /** Why emailing is not possible right now, or null when it is. */
 function emailBlockedReason() {
   if (!overview.mail_configured) return 'Email is not set up on the server (SMTP settings in .env)';
-  if (!isPublished()) return 'Publish the duty roster before emailing letters';
+  if (!isPublished()) return 'Publish the duty chart before emailing letters';
   return null;
 }
 
@@ -937,7 +915,7 @@ function openEmailDialog(single = null) {
         : el('div', { class: 'mb-3' }, [
           el('p', { class: 'small mb-2' }, 'Each person gets their own duty letter as a PDF attachment, with their duties listed in the email.'),
           ...radios,
-          noEmail.length ? el('div', { class: 'small text-muted mt-2' }, `${noEmail.length} staff on duty have no email address and will be skipped (add it in Admin > Duty Staff).`) : '',
+          noEmail.length ? el('div', { class: 'small text-muted mt-2' }, `${noEmail.length} staff on duty have no email address and will be skipped (add it in Setup > Duty staff).`) : '',
         ]),
       el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Date on the letter (blank = today)'), issuedOn]),
       el('div', { class: 'mb-2' }, [el('label', { class: 'form-label small mb-1' }, 'Serial Number'), serial]),
@@ -1015,7 +993,7 @@ function openEmailDialog(single = null) {
     }
     text.textContent = `${stopped ? 'Stopped. ' : 'Done. '}${ok} sent${failed ? `, ${failed} failed` : ''}.`;
     stopBtn.classList.add('d-none');
-    if (!single || failed) renderLoad();
+    if ($('loadWrap') && (!single || failed)) renderLoad();
     if (single && !failed) {
       toast(`Duty letter emailed to ${single.name}`);
       modal.hide();
@@ -1024,65 +1002,87 @@ function openEmailDialog(single = null) {
   modal.show();
 }
 
+const letterView = { q: '', show: 'duty' };
+
 function renderLoad() {
   const wrap = $('loadWrap');
   wrap.innerHTML = '';
-  // Only the staff the Rotation settings allow, plus anyone who has a duty or a letter anyway.
-  const load = overview.staff_load.filter((l) => l.in_rotation || l.total > 0 || hasLetter(l));
-  const hidden = overview.staff_load.length - load.length;
+  // Only the staff the duty rules allow, plus anyone who has a duty or a letter anyway.
+  const staff = overview.staff_load.filter((l) => l.in_rotation || l.total > 0 || hasLetter(l));
+  const hidden = overview.staff_load.length - staff.length;
   const blocked = emailBlockedReason();
-  const onDuty = load.filter(hasLetter);
+  const onDuty = staff.filter(hasLetter);
   const sentOk = onDuty.filter((l) => l.letter_email?.status === 'SENT' && !l.letter_email.changed).length;
-  wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
-    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Duty load per staff member'),
-    el('span', { class: 'small text-muted' }, 'The rotation keeps these counts within one of each other unless staff are unavailable or limited.'),
-  ]));
+  const allPdf = `/api/duties/letters-pdf${buildQuery({ cycle_id: cycleId })}`;
+
   if (onDuty.length) {
-    wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-2' }, [
+    wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center gap-2 mb-3' }, [
       el('button', {
-        type: 'button', class: 'btn btn-sm btn-primary', title: blocked || 'Email each person their own duty letter',
+        type: 'button', class: 'btn btn-primary', title: blocked || 'Email each person their own duty letter',
         ...(blocked ? { disabled: 'disabled' } : {}), onclick: () => openEmailDialog(),
       }, [el('i', { class: 'bi bi-send me-1' }), 'Email duty letters']),
-      el('span', { class: 'small text-muted' }, blocked || `Letters emailed: ${sentOk} of ${onDuty.length} staff on duty`),
+      el('button', { type: 'button', class: 'btn btn-outline-secondary', onclick: () => downloadPdfWithOptions(allPdf) }, [el('i', { class: 'bi bi-download me-1' }), 'Download all letters (PDF)']),
+      el('span', { class: 'text-muted' }, `${sentOk} of ${onDuty.length} letters sent${blocked ? `. ${blocked}` : ''}`),
     ]));
   }
-  if (hidden) {
-    wrap.appendChild(el('p', { class: 'small text-muted mb-2' }, `${load.length} staff shown. ${hidden} from departments not chosen in Rotation settings are hidden.`));
-  }
-  if (!load.length) {
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, hidden ? 'No staff in the chosen departments.' : 'No staff yet.'));
-    return;
-  }
-  const rows = load.map((l) => el('tr', { class: l.is_active ? '' : 'text-muted' }, [
-    el('td', {}, l.employee_code),
-    el('td', {}, [l.name, l.is_active ? '' : el('span', { class: 'chip chip-neutral ms-1' }, 'Inactive')]),
-    el('td', { class: 'small' }, l.department_name || '—'),
-    el('td', {}, String(l.invigilator)),
-    el('td', { class: 'small' }, wholeRole(l) ? el('span', { class: 'chip chip-open' }, wholeRole(l)) : ''),
-    el('td', {}, String(l.reserve)),
-    el('td', {
-      class: `fw-semibold${l.max_duties != null && l.total > l.max_duties ? ' text-danger' : ''}`,
-      title: l.max_duties != null ? `Limit for ${l.designation}: ${l.max_duties}` : 'No limit for this designation',
-    }, l.max_duties != null ? `${l.total} / ${l.max_duties}` : String(l.total)),
-    el('td', { class: 'small' }, l.duties.map((d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${{ RESERVE: ' (R)', DEPUTY: ' (DS)' }[d.role] || ''}${d.centre ? ` ${d.centre}` : ''}`).join('; ')),
+
+  const search = el('input', { type: 'search', class: 'form-control', id: 'letterSearch', placeholder: 'Name, code or department' });
+  search.value = letterView.q;
+  const show = el('select', { class: 'form-select', id: 'letterShow' }, [
+    ['duty', `Staff on duty (${onDuty.length})`], ['pending', `Letter still to send (${onDuty.filter(needsLetter).length})`],
+    ['noemail', `On duty, no email address (${onDuty.filter((l) => !hasEmail(l)).length})`], ['all', `All staff (${staff.length})`],
+  ].map(([v, t]) => el('option', { value: v }, t)));
+  show.value = letterView.show;
+  const list = el('div', { class: 'table-scroll' });
+  wrap.append(el('div', { class: 'toolbar' }, [
+    el('div', { class: 'grow', style: 'max-width: 340px' }, [el('label', { class: 'form-label', for: 'letterSearch' }, 'Find a person'), search]),
+    el('div', { class: 'field', style: 'flex-basis: 300px' }, [el('label', { class: 'form-label', for: 'letterShow' }, 'Show'), show]),
+  ]), list);
+  if (hidden) wrap.appendChild(el('p', { class: 'small text-muted mt-2 mb-0' }, `${hidden} staff are not listed because their departments are not chosen in Duty rules.`));
+
+  const dutyLine = (d) => `${ddmmyyyy(d.exam_date)} ${d.time_slot_label}${{ RESERVE: ' (reserve)', DEPUTY: ' (deputy)' }[d.role] || ''}${d.centre ? `, ${d.centre}` : ''}`;
+  const row = (l) => el('tr', { class: l.is_active ? '' : 'text-muted' }, [
+    el('td', {}, [
+      el('div', { class: 'fw-semibold' }, [l.name, l.is_active ? '' : el('span', { class: 'chip chip-neutral ms-1' }, 'Inactive')]),
+      el('div', { class: 'text-muted' }, [l.employee_code, l.department_name].filter(Boolean).join(' · ')),
+    ]),
+    el('td', {}, [
+      wholeRole(l) ? el('div', {}, el('span', { class: 'chip chip-open' }, wholeRole(l))) : '',
+      l.total ? el('details', {}, [
+        el('summary', {
+          class: l.max_duties != null && l.total > l.max_duties ? 'text-danger' : '',
+          title: l.max_duties != null ? `Limit for ${l.designation}: ${l.max_duties}` : 'No limit for this designation',
+        }, `${l.total} ${l.total === 1 ? 'duty' : 'duties'}${l.reserve ? `, ${l.reserve} as reserve` : ''}${l.max_duties != null ? ` (limit ${l.max_duties})` : ''}`),
+        el('ul', { class: 'mb-0 ps-3' }, l.duties.map((d) => el('li', {}, dutyLine(d)))),
+      ]) : (wholeRole(l) ? '' : 'None'),
+    ]),
     el('td', { class: 'text-nowrap' }, letterStatusChip(l)),
-    el('td', { class: 'text-end text-nowrap' }, hasLetter(l)
-      ? [
-        el('button', {
-          type: 'button', class: 'btn btn-sm btn-link', title: 'Duty letter PDF',
-          onclick: () => downloadPdfWithOptions(`/api/duties/letters-pdf${buildQuery({ cycle_id: cycleId, staff_id: l.staff_id })}`),
-        }, el('i', { class: 'bi bi-envelope-paper' })),
-        el('button', {
-          type: 'button', class: 'btn btn-sm btn-link', title: blocked || (hasEmail(l) ? `Email letter to ${l.email}` : 'No email address'),
-          ...(blocked || !hasEmail(l) ? { disabled: 'disabled' } : {}), onclick: () => openEmailDialog(l),
-        }, el('i', { class: 'bi bi-send' })),
-      ]
-      : ''),
-  ]));
-  wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
-    el('thead', {}, el('tr', {}, ['Code', 'Name', 'Department', 'Invig.', 'Whole-exam role', 'Reserve', 'Total', 'Duties', 'Letter email', ''].map((h) => el('th', {}, h)))),
-    el('tbody', {}, rows),
-  ])));
+    el('td', { class: 'text-end text-nowrap' }, hasLetter(l) ? [
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-outline-secondary me-1',
+        onclick: () => downloadPdfWithOptions(`/api/duties/letters-pdf${buildQuery({ cycle_id: cycleId, staff_id: l.staff_id })}`),
+      }, 'PDF'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-outline-secondary', title: blocked || (hasEmail(l) ? `Email letter to ${l.email}` : 'No email address'),
+        ...(blocked || !hasEmail(l) ? { disabled: 'disabled' } : {}), onclick: () => openEmailDialog(l),
+      }, 'Email'),
+    ] : ''),
+  ]);
+  const draw = () => {
+    letterView.q = search.value;
+    letterView.show = show.value;
+    const q = letterView.q.trim().toLowerCase();
+    const keep = { duty: hasLetter, pending: needsLetter, noemail: (l) => hasLetter(l) && !hasEmail(l), all: () => true }[letterView.show];
+    const shown = staff.filter((l) => keep(l) && (!q || `${l.name} ${l.employee_code} ${l.department_name || ''}`.toLowerCase().includes(q)));
+    list.innerHTML = '';
+    list.appendChild(shown.length ? el('table', { class: 'table align-middle' }, [
+      el('thead', {}, el('tr', {}, ['Staff', 'Duties', 'Letter', ''].map((h) => el('th', {}, h)))),
+      el('tbody', {}, shown.map(row)),
+    ]) : el('p', { class: 'text-muted mb-0' }, onDuty.length || letterView.show === 'all' ? 'Nobody matches.' : 'No duties yet. Make them on the Duty chart page first.'));
+  };
+  search.addEventListener('input', draw);
+  show.addEventListener('change', draw);
+  draw();
 }
 
 // ---- Remuneration forms ----------------------------------------------------------------
@@ -1109,7 +1109,7 @@ function renderRemuneration() {
   if (!remPicked) remPicked = new Set(sendable.filter(toSend).map((l) => l.staff_id));
   const picked = sendable.filter((l) => remPicked.has(l.staff_id));
   const blocked = !overview.mail_configured ? 'Email is not set up on the server (SMTP settings in .env)'
-    : (!isPublished() ? 'Publish the duty roster before emailing the forms' : null);
+    : (!isPublished() ? 'Publish the duty chart before emailing the forms' : null);
   const pdfUrl = (params = {}) => `/api/duties/remuneration-pdf${buildQuery({ cycle_id: cycleId, reserve: remReserve ? 1 : 0, ...params })}`;
 
   const reserveBox = el('input', { type: 'checkbox', class: 'form-check-input', id: 'remReserve' });
@@ -1117,7 +1117,6 @@ function renderRemuneration() {
   reserveBox.addEventListener('change', () => { remReserve = reserveBox.checked; remPicked = null; renderRemuneration(); });
 
   wrap.append(
-    el('h3', { class: 'h6 fw-semibold mb-1' }, [el('i', { class: 'bi bi-cash-coin me-1' }), 'Remuneration forms']),
     el('p', { class: 'small text-muted mb-2' }, `For staff whose duties are all over. Each person is emailed their own "Remuneration for Invigilation Duties" with everything filled in (Rs. ${rate} per duty) except the PAN and the signature. Duties are taken from the roster, so untick anyone who was absent.`),
     el('div', { class: 'form-check mb-2' }, [reserveBox, el('label', { class: 'form-check-label small', for: 'remReserve' }, 'Count reserve duties')]),
   );
@@ -1219,12 +1218,12 @@ async function renderUnavailability() {
   const items = res.data;
   wrap.innerHTML = '';
   wrap.appendChild(el('div', { class: 'd-flex justify-content-between align-items-center mb-2' }, [
-    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Unavailable staff'),
-    el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: addUnavailability }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Add']),
+    el('h2', { class: 'h6 fw-semibold mb-0' }, 'On leave'),
+    el('button', { type: 'button', class: 'btn btn-primary', onclick: addUnavailability }, [el('i', { class: 'bi bi-plus-lg me-1' }), 'Mark someone on leave']),
   ]));
-  wrap.appendChild(el('p', { class: 'small text-muted' }, 'Leave or other engagements. The rotation skips these staff; they get the next duty they can take.'));
+  wrap.appendChild(el('p', { class: 'text-muted' }, 'They are passed over on these dates and get the next duty they can take.'));
   if (!items.length) {
-    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, 'Nobody marked unavailable in this cycle.'));
+    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, 'Nobody is marked on leave for this exam.'));
     return;
   }
   wrap.appendChild(el('ul', { class: 'list-unstyled mb-0 small' }, items.map((u) => el('li', { class: 'd-flex justify-content-between align-items-start gap-2 py-1 border-bottom' }, [
@@ -1242,7 +1241,7 @@ async function addUnavailability() {
   const start = overview.cycle.start_date;
   if (!unavailModalEl) {
     unavailModalEl = el('div', { class: 'modal fade', tabindex: '-1' }, el('div', { class: 'modal-dialog' }, el('form', { class: 'modal-content', novalidate: 'novalidate' }, [
-      el('div', { class: 'modal-header' }, [el('h5', { class: 'modal-title' }, 'Mark staff unavailable'), el('button', { type: 'button', class: 'btn-close', 'data-bs-dismiss': 'modal' })]),
+      el('div', { class: 'modal-header' }, [el('h5', { class: 'modal-title' }, 'Mark staff on leave'), el('button', { type: 'button', class: 'btn-close', 'data-bs-dismiss': 'modal' })]),
       el('div', { class: 'modal-body' }, [
         el('div', { class: 'mb-3' }, [el('label', { class: 'form-label', for: 'ua_staff' }, 'Staff member'), el('select', { class: 'form-select', id: 'ua_staff', name: 'staff_id' }), el('div', { class: 'invalid-text', 'data-error-for': 'staff_id' })]),
         el('div', { class: 'row g-2 mb-3' }, [
@@ -1270,7 +1269,7 @@ async function addUnavailability() {
         const res = await apiSend('POST', '/duties/unavailability', body);
         bootstrap.Modal.getOrCreateInstance(unavailModalEl).hide();
         const clashes = res.data.conflicting_duties;
-        toast(clashes ? `Saved. ${clashes} existing duty(ies) clash — replace them or regenerate.` : 'Saved', clashes ? 'warning' : 'success');
+        toast(clashes ? `Saved. ${clashes} existing duty(ies) are on those dates. Replace them on the Duty chart, or make the duties again.` : 'Saved', clashes ? 'warning' : 'success');
         await renderUnavailability();
       } catch (err) {
         if (err instanceof ApiError && err.fields) fieldErrorsFrom(err, form);
@@ -1295,7 +1294,7 @@ async function addUnavailability() {
 }
 
 async function deleteUnavailability(u) {
-  const ok = await confirmDialog({ title: 'Remove unavailability', message: `${u.name} will be available for duty again on these dates.`, confirmLabel: 'Remove', danger: true });
+  const ok = await confirmDialog({ title: 'Remove this leave?', message: `${u.name} will be available for duty again on these dates.`, confirmLabel: 'Remove', danger: true });
   if (!ok) return;
   try {
     await apiSend('DELETE', `/duties/unavailability/${u.id}`);
@@ -1329,17 +1328,18 @@ async function renderSeatingTab() {
   }
   renderRoomPicker();
   renderAutoSeat();
+  renderSessionSeats();
 }
 
 function renderRoomPicker() {
   const wrap = $('cycleRoomsWrap');
   wrap.innerHTML = '';
   wrap.appendChild(el('div', { class: 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-1' }, [
-    el('h3', { class: 'h6 fw-semibold mb-0' }, 'Rooms for this exam cycle'),
+    el('h2', { class: 'step-title mb-0' }, [el('span', { class: 'step-no' }, '1'), 'Tick the rooms']),
     el('a', { href: '/admin/rooms', class: 'small' }, [el('i', { class: 'bi bi-pencil-square me-1' }), 'Edit room list']),
   ]));
   if (!cycleRooms.length) {
-    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, ['No rooms yet. Add them, or upload the Seating Capacity Excel, in ', el('a', { href: '/admin/rooms' }, 'Admin > Rooms & Capacity'), '.']));
+    wrap.appendChild(el('p', { class: 'text-muted small mb-0' }, ['No rooms yet. Add them, or upload the Seating Capacity Excel, in ', el('a', { href: '/admin/rooms' }, 'Setup > Rooms'), '.']));
     return;
   }
   const summary = el('div', { class: 'small mb-2' });
@@ -1404,8 +1404,37 @@ function renderRoomPicker() {
 async function saveCycleRooms(quiet = false) {
   await apiSend('PUT', '/duties/rooms', { cycle_id: cycleId, room_ids: [...roomPick] });
   roomPickDirty = false;
-  if (!quiet) toast('Rooms saved for this exam cycle');
+  if (!quiet) toast('Rooms saved');
   await renderSeatingTab();
+}
+
+/** Every session with its rooms, to check or correct one of them by hand. */
+function renderSessionSeats() {
+  const wrap = $('sessionSeatsWrap');
+  wrap.innerHTML = '';
+  wrap.appendChild(el('h2', { class: 'step-title' }, [el('span', { class: 'step-no' }, '3'), 'Check each session']));
+  if (!overview.slots.length) { wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No exam sessions yet. Add papers to the date sheet first.')); return; }
+  wrap.appendChild(el('div', { class: 'table-scroll' }, el('table', { class: 'table align-middle' }, [
+    el('thead', {}, el('tr', {}, ['Date', 'Session', 'Students', 'Seated', 'Rooms', ''].map((h) => el('th', {}, h)))),
+    el('tbody', {}, overview.slots.map((s) => {
+      const seated = s.rooms.reduce((n, x) => n + x.students, 0);
+      return el('tr', {}, [
+        el('td', { class: 'text-nowrap' }, `${ddmmyyyy(s.exam_date)}, ${s.weekday}`),
+        el('td', { class: 'text-nowrap' }, s.time_slot_label),
+        el('td', {}, String(s.total_students)),
+        el('td', {}, s.has_seating
+          ? [String(seated), seated < s.total_students ? el('span', { class: 'chip chip-reappear ms-2' }, `${s.total_students - seated} not seated`) : '']
+          : el('span', { class: 'chip chip-reappear' }, 'No seating yet')),
+        el('td', {}, String(s.rooms.length)),
+        el('td', { class: 'text-end' }, isPublished() ? '' : el('button', { type: 'button', class: 'btn btn-sm btn-outline-secondary', onclick: () => editSeating(s) }, s.has_seating ? 'Change rooms' : 'Add rooms by hand')),
+      ]);
+    })),
+  ])));
+}
+
+function renderSeatingUpload() {
+  $('seatingTemplate').href = `/api/duties/seating/template${buildQuery({ cycle_id: cycleId })}`;
+  $('seatingUploadBtn').disabled = isPublished();
 }
 
 function renderAutoSeat() {
@@ -1419,27 +1448,28 @@ function renderAutoSeat() {
   ]);
   const result = el('div', { class: 'mt-3' });
   const mode = () => (wrap.querySelector(`input[name="${name}"]:checked`) || {}).value || 'all';
-  const blocked = isPublished() ? 'The roster is published. Unpublish it to change the seating.' : (!roomPick || !roomPick.size ? 'Tick the rooms for this exam cycle first.' : '');
-  const previewBtn = el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: () => runAllot(true) }, [el('i', { class: 'bi bi-eye me-1' }), 'Preview']);
-  const allotBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => runAllot(false) }, [el('i', { class: 'bi bi-magic me-1' }), 'Allot & save seating']);
+  const blocked = isPublished() ? 'The duty chart is published. Unpublish it to change the seating.' : (!roomPick || !roomPick.size ? 'Tick the rooms first.' : '');
+  const previewBtn = el('button', { type: 'button', class: 'btn btn-outline-secondary', onclick: () => runAllot(true) }, [el('i', { class: 'bi bi-eye me-1' }), 'Preview first']);
+  const allotBtn = el('button', { type: 'button', class: 'btn btn-primary', onclick: () => runAllot(false) }, [el('i', { class: 'bi bi-check2 me-1' }), 'Seat students']);
   previewBtn.disabled = allotBtn.disabled = !!blocked;
 
   wrap.append(
-    el('h3', { class: 'h6 fw-semibold mb-1' }, 'Automatic seating allotment'),
-    el('p', { class: 'small text-muted mb-2' }, [
-      'Seats every regular session of the date sheet in the ticked rooms, in the room-list order. ',
-      'A class is seated continuously, room after room, until it is over; all students of a department sit in one centre. ',
-      'A class keeps the same rooms and seats for all its papers. ',
-      'Students of one paper never sit side by side at a desk: the seats between them stay empty or go to another paper. ',
-      'Re-appear papers follow the choice below. The result is the normal seating: check or adjust it with the ',
-      el('b', {}, 'Seating template'), ' download on the Duty chart tab, then regenerate the rotation to post teachers room-wise.',
-    ]),
+    el('h2', { class: 'step-title' }, [el('span', { class: 'step-no' }, '2'), 'Seat the students']),
     reappearChoice(),
     el('div', { class: 'small mb-2' }, `${withSeating} of ${overview.slots.length} session(s) have seating now.`),
-    radio('all', 'Replace the seating of every session', true),
-    radio('empty', 'Only sessions without seating (keep what is there)', false),
+    radio('all', 'Seat every session (replaces any seating already there)', true),
+    radio('empty', 'Seat only the sessions that have no seating yet', false),
     el('div', { class: 'd-flex flex-wrap gap-2 mt-2' }, [previewBtn, allotBtn]),
     blocked ? el('div', { class: 'small text-muted mt-2' }, blocked) : '',
+    el('details', { class: 'mt-3' }, [
+      el('summary', { class: 'text-primary' }, 'How students are seated'),
+      el('ul', { class: 'text-muted mt-2 mb-0' }, [
+        'Rooms are filled in the order of the room list.',
+        'A class is seated continuously, room after room, and keeps the same rooms and seats for all its papers.',
+        'All students of a department sit in one centre.',
+        'Students of one paper never sit side by side at a desk; the seat between them stays empty or goes to another paper.',
+      ].map((t) => el('li', {}, t))),
+    ]),
     result,
   );
 
@@ -1452,14 +1482,14 @@ function renderAutoSeat() {
         const ok = await confirmDialog({
           title: 'Allot seating',
           message: m === 'all' ? 'This replaces the seating of every regular session with the automatic allotment. Continue?' : 'This seats the sessions that have no seating yet. Continue?',
-          confirmLabel: 'Allot & save',
+          confirmLabel: 'Seat students',
         });
         if (!ok) return;
       }
       const res = (await apiSend('POST', '/duties/seating/auto', { cycle_id: cycleId, mode: m, dry_run: dryRun })).data;
       showAllotResult(result, res, dryRun);
       if (!dryRun) {
-        toast(`Seating allotted for ${res.allotted} session(s)${res.unseated ? `, ${res.unseated} student(s) not seated` : ''}. Regenerate the rotation to post teachers room-wise.`, res.unseated ? 'error' : undefined);
+        toast(`Seating allotted for ${res.allotted} session(s)${res.unseated ? `, ${res.unseated} student(s) not seated` : ''}. Make the duties again to place teachers in these rooms.`, res.unseated ? 'error' : undefined);
         await load();
         showAllotResult($('autoSeatWrap').lastElementChild, res, false);
       }
@@ -1490,7 +1520,7 @@ function reappearChoice() {
   ]);
   return el('div', { class: 'border rounded p-2 mb-2' }, [
     el('div', { class: 'small fw-semibold mb-1' }, `Re-appear papers (${n.papers} paper(s), ${n.students} students)`),
-    radio(false, 'Separate: own centre, invigilators assigned by hand (Re-appear tab)'),
+    radio(false, 'Separate: own centre, invigilators assigned by hand (Re-appear duties page)'),
     radio(true, 'Along with regular: seated after the regular classes on the free seats, by the same rules; each student keeps one seat for all papers'),
   ]);
 }
@@ -1514,7 +1544,7 @@ function showAllotResult(box, res, dryRun) {
   const extra = res.sessions.reduce((n, x) => n + (x.reappear || 0), 0);
   if (extra) box.appendChild(el('div', { class: 'small mb-2' }, `Including ${extra} re-appear student(s), along with the regular classes.`));
   const noRoll = res.sessions.reduce((n, x) => n + (x.no_roll || 0), 0);
-  if (noRoll) box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' }, `${noRoll} re-appear seat(s) have no roll number yet. A student keeps one seat for all papers only when the roll lists are uploaded before allotting: upload them on the Seating plan tab, then allot again.`));
+  if (noRoll) box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' }, `${noRoll} re-appear seat(s) have no roll number yet. A student keeps one seat for all papers only when the roll lists are uploaded before allotting: upload them on the Roll lists page, then allot again.`));
   const reseated = res.sessions.filter((x) => (x.reseated || []).length);
   if (reseated.length) {
     box.appendChild(el('div', { class: 'alert alert-warning py-2 small mb-2' }, [
@@ -1583,8 +1613,8 @@ function updateRotationSummary() {
   const picked = new Set(pickedRotationDepartments());
   const staff = (overview.department_options || []).filter((d) => picked.has(d.id)).reduce((n, d) => n + d.staff, 0);
   $('rotDeptSummary').textContent = picked.size
-    ? `The rotation picks only from ${picked.size} department${picked.size === 1 ? '' : 's'} (${staff} active staff). Manual add, replace and swap can still use anyone.`
-    : 'None ticked: staff of every department are in the rotation. Tick departments to limit the rotation to their teachers.';
+    ? `Duties go only to staff of ${picked.size} department${picked.size === 1 ? '' : 's'} (${staff} active staff). You can still choose anyone by hand.`
+    : 'None ticked, so staff of every department can be chosen.';
 }
 
 async function saveSettings(e) {
@@ -1612,11 +1642,11 @@ async function saveSettings(e) {
   };
   try {
     await apiSend('PUT', '/duties/settings', body);
-    toast(overview.totals.assigned ? 'Settings saved. Regenerate the rotation to apply them.' : 'Settings saved');
+    toast(overview.totals.assigned ? 'Rules saved. Make the duties again to use them.' : 'Rules saved');
     await load();
   } catch (err) {
     if (err instanceof ApiError && err.fields) fieldErrorsFrom(err, f);
-    toast(errorMessage(err, 'Could not save settings'), 'error');
+    toast(errorMessage(err, 'Could not save the rules'), 'error');
   }
 }
 
@@ -1672,7 +1702,7 @@ function renderAttendanceFilter() {
   });
   $('attFilterInfo').textContent = overview.totals.assigned > 0
     ? `${count} attendance page${count === 1 ? '' : 's'} (one per centre per session).`
-    : 'No duties assigned yet. Generate the roster first.';
+    : 'No duties yet. Make them on the Duty chart page first.';
 }
 
 // ---- Superintendent / Deputy centre summary ----------------------------------------------
@@ -1687,7 +1717,7 @@ function renderCentreSummary() {
   const wrap = $('csWrap');
   wrap.innerHTML = '';
   if (overview.totals.assigned === 0) {
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No duties assigned yet. Generate the roster first.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No duties yet. Make them on the Duty chart page first.'));
     return;
   }
   const dates = [...new Set([...(overview.slots || []), ...(overview.reappear || [])].map((s) => s.exam_date))].sort();
@@ -1712,7 +1742,7 @@ function renderCentreSummary() {
 
   const centres = (overview.centre_deputies || []).filter((c) => c.in_use);
   if (!centres.length) {
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No centres yet (upload the seating first).'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No centres yet. Allot rooms and seats first.'));
     return;
   }
   wrap.appendChild(el('div', { class: 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2' }, [
@@ -1740,17 +1770,10 @@ function renderSeatPlan() {
   if (!wrap || !overview) return;
   wrap.innerHTML = '';
   const slots = (overview.slots || []).filter((s) => s.has_seating);
-  wrap.appendChild(el('h3', { class: 'h6 fw-semibold mb-1' }, 'Seating plan, room-wise with roll numbers'));
-  wrap.appendChild(el('p', { class: 'small text-muted mb-2' }, [
-    'A notice for each room: the rows of the room with the roll number on every seat, and the room name in large letters. ',
-    'Days on which the room has the same seating share one sheet; choose a date for a sheet of that day alone. Sheets are in order of centre. ',
-    'The detailed version is one page per room per session with papers, roll ranges, an "Absent" column and invigilator signatures. Rolls come from the roll lists (right); ',
-    "each programme's list runs on from room to room in order. Without a list the seat shows a serial number.",
-  ]));
   if (!slots.length) {
-    wrap.appendChild(el('div', { class: 'alert alert-info py-2 small mb-2' }, 'No seating yet. Allot it on the Seating tab (or upload it on the Duty chart tab) first.'));
+    wrap.appendChild(el('div', { class: 'alert alert-info py-2 small mb-2' }, 'No seating yet. Allot it on the Rooms & seats page first.'));
   }
-  const sel = (id, label) => el('div', {}, [el('label', { class: 'form-label small mb-1', for: id }, label), el('select', { class: 'form-select form-select-sm', id })]);
+  const sel = (id, label) => el('div', {}, [el('label', { class: 'form-label', for: id }, label), el('select', { class: 'form-select', id })]);
   const filters = el('div', { class: 'row g-2 mb-2' }, [
     el('div', { class: 'col-6 col-md-3' }, sel('spDate', 'Date')),
     el('div', { class: 'col-6 col-md-3' }, sel('spSlot', 'Session')),
@@ -1758,11 +1781,16 @@ function renderSeatPlan() {
     el('div', { class: 'col-6 col-md-3' }, sel('spRoom', 'Room')),
   ]);
   const info = el('div', { class: 'small text-muted mb-2' });
-  const pdfBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Seating plan PDF']);
-  const detailBtn = el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Detailed PDF (absent column)']);
-  const xlsBtn = el('a', { class: 'btn btn-outline-success btn-sm', href: '#' }, [el('i', { class: 'bi bi-file-earmark-spreadsheet me-1' }), 'Seating capacity by session (Excel)']);
-  wrap.append(filters, info, el('div', { class: 'd-flex flex-wrap gap-2' }, [pdfBtn, detailBtn, xlsBtn]),
-    el('div', { class: 'small text-muted mt-2' }, 'The Excel has one sheet per session in the Seating Capacity layout (Building, Floor, Room, Desk Capacity, Seating Capacity, Alloted to) and a Summary sheet, for the date, session and centre chosen above.'));
+  const pdfBtn = el('button', { type: 'button', class: 'btn btn-primary' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Room notices (PDF)']);
+  const detailBtn = el('button', { type: 'button', class: 'btn btn-outline-secondary' }, [el('i', { class: 'bi bi-file-earmark-pdf me-1' }), 'Detailed, with absent column (PDF)']);
+  const xlsBtn = el('a', { class: 'btn btn-outline-secondary', href: '#' }, [el('i', { class: 'bi bi-file-earmark-spreadsheet me-1' }), 'Seating capacity (Excel)']);
+  wrap.append(filters, info, el('div', { class: 'd-flex flex-wrap gap-2' }, [pdfBtn, detailBtn, xlsBtn]));
+  wrap.appendChild(el('details', { class: 'more' }, [el('summary', {}, 'What these files contain'), el('p', { class: 'text-muted mb-2' }, [
+    'A notice for each room: the rows of the room with the roll number on every seat, and the room name in large letters. ',
+    'Days on which the room has the same seating share one sheet; choose a date for a sheet of that day alone. Sheets are in order of centre. ',
+    'The detailed version is one page per room per session with papers, roll ranges, an "Absent" column and invigilator signatures. Roll numbers come from the Roll lists page; ',
+    "each programme's list runs on from room to room in order. Without a list the seat shows a serial number.",
+  ]), el('p', { class: 'text-muted mb-0' }, 'The Excel has one sheet per session in the Seating Capacity layout (Building, Floor, Room, Desk Capacity, Seating Capacity, Alloted to) and a Summary sheet, for the date, session and centre chosen above.')]));
 
   const fill = (id, items, allLabel) => {
     const s = $(id);
@@ -1811,23 +1839,22 @@ async function renderRolls() {
   const progs = rollSummary.programmes;
   const file = el('input', { type: 'file', accept: '.xlsx', class: 'd-none' });
   const result = el('div', { class: 'mt-2' });
-  const uploadBtn = el('button', { type: 'button', class: 'btn btn-outline-primary btn-sm', onclick: () => file.click() }, [el('i', { class: 'bi bi-cloud-upload me-1' }), 'Upload roll lists']);
-  const clearBtn = el('button', { type: 'button', class: 'btn btn-outline-danger btn-sm', disabled: rollSummary.total_rolls ? null : 'disabled' }, 'Remove all');
+  const uploadBtn = el('button', { type: 'button', class: 'btn btn-primary', onclick: () => file.click() }, [el('i', { class: 'bi bi-cloud-upload me-1' }), 'Upload roll lists']);
+  const clearBtn = el('button', { type: 'button', class: 'btn btn-outline-danger ms-auto', disabled: rollSummary.total_rolls ? null : 'disabled' }, 'Remove all');
   wrap.append(
-    el('h3', { class: 'h6 fw-semibold mb-1' }, 'Roll lists'),
     el('p', { class: 'small text-muted mb-2' }, [
       'One list per programme + semester, in roll order (a cell may hold a range like 25BOT001-25BOT045; electives can have a list per paper; for re-appear students write Exam Type = Re-appear, no Course Code needed). ',
       'Download the template: its Programmes sheet has the names to use. Uploading a programme again replaces its list.',
     ]),
     el('div', { class: 'd-flex flex-wrap gap-2 mb-2' }, [
-      el('a', { class: 'btn btn-outline-secondary btn-sm', href: `/api/duties/rolls/template${buildQuery({ cycle_id: cycleId })}` }, [el('i', { class: 'bi bi-download me-1' }), 'Template']),
+      el('a', { class: 'btn btn-outline-secondary', href: `/api/duties/rolls/template${buildQuery({ cycle_id: cycleId })}` }, [el('i', { class: 'bi bi-download me-1' }), 'Download template']),
       uploadBtn, clearBtn, file,
     ]),
     el('div', { class: 'small mb-2' }, `${rollSummary.with_rolls} of ${progs.length} programme(s) have a roll list · ${rollSummary.total_rolls} roll numbers.`),
     result,
   );
   if (progs.length) {
-    wrap.appendChild(el('div', { class: 'table-scroll', style: 'max-height: 26rem; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
+    wrap.appendChild(el('div', { class: 'table-scroll', style: 'max-height: 65vh; overflow-y: auto;' }, el('table', { class: 'table table-sm align-middle mb-0' }, [
       el('thead', {}, el('tr', {}, ['Programme', 'Sem', 'Students', 'Rolls', ''].map((h) => el('th', { class: 'small' }, h)))),
       el('tbody', {}, progs.map((p) => {
         const n = p.rolls + Object.values(p.paper_rolls).reduce((a, b) => a + b, 0);
@@ -1847,11 +1874,11 @@ async function renderRolls() {
       ])))),
     ])));
   } else {
-    wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, 'No papers on the date sheet of this cycle yet.'));
+    wrap.appendChild(el('p', { class: 'small text-muted mb-0' }, 'No papers on the date sheet of this exam yet.'));
   }
 
   clearBtn.addEventListener('click', async () => {
-    if (!await confirmDialog({ title: 'Remove roll lists', message: 'Remove every roll list of this exam cycle?', confirmLabel: 'Remove' })) return;
+    if (!await confirmDialog({ title: 'Remove roll lists', message: 'Remove every roll list of this exam?', confirmLabel: 'Remove' })) return;
     try {
       await apiSend('DELETE', `/duties/rolls${buildQuery({ cycle_id: cycleId })}`);
       toast('Roll lists removed');
@@ -1897,79 +1924,80 @@ async function renderRolls() {
   });
 }
 
+/** What load() draws: [element that must be on the page, function]. */
+const PARTS = [
+  ['rosterStatus', renderStatus],
+  ['statsRow', renderStats],
+  ['generateBtn', renderChartActions],
+  ['slotsWrap', renderSlots],
+  ['settingsForm', renderSettingsForm],
+  ['rolesWrap', renderRoles],
+  ['reappearWrap', renderReappear],
+  ['loadWrap', renderLoad],
+  ['remWrap', () => { remPicked = null; renderRemuneration(); }],
+  ['attDate', renderAttendanceFilter],
+  ['csWrap', renderCentreSummary],
+  ['seatPlanWrap', renderSeatPlan],
+  ['seatingUploadBtn', renderSeatingUpload],
+  ['cycleRoomsWrap', renderSeatingTab],
+  ['rollsWrap', renderRolls],
+  ['unavailWrap', renderUnavailability],
+];
+
 async function load() {
-  if (!cycleId) return;
-  history.replaceState(null, '', '/duties' + buildQuery({ cycle_id: cycleId }));
+  history.replaceState(null, '', location.pathname + buildQuery({ cycle_id: cycleId }));
   overview = (await apiGet(`/duties${buildQuery({ cycle_id: cycleId })}`)).data;
-  renderHeader();
-  renderAttendanceFilter();
-  renderCentreSummary();
-  renderStats();
-  renderRoles();
-  renderSlots();
-  renderReappear();
-  renderLoad();
-  remPicked = null;
-  renderRemuneration();
-  renderTabBadges();
-  renderSeatPlan();
-  await renderSeatingTab();
-  await renderRolls();
+  await Promise.all(PARTS.filter(([id]) => $(id)).map(([, draw]) => draw()));
+}
+
+/** A download link: PDFs ask for date / serial number first; does nothing while disabled. */
+function bindDownload(id, pdf) {
+  $(id)?.addEventListener('click', (e) => {
+    const off = $(id).classList.contains('disabled');
+    if (pdf || off) e.preventDefault();
+    if (pdf && !off) downloadPdfWithOptions($(id).getAttribute('href'));
+  });
 }
 
 async function init() {
   const [cyclesRes, metaRes] = await Promise.all([apiGet('/admin/cycles'), apiGet('/meta')]);
   timeSlots = metaRes.data.time_slots;
-  const cycles = cyclesRes.data;
-  const select = $('cycleSelect');
-  cycles.forEach((c) => select.appendChild(el('option', { value: String(c.id) }, `${c.title} – ${c.month_year}${c.status === 'LOCKED' ? ' (locked)' : ''}`)));
-  if (!cycles.length) {
-    $('slotsWrap').innerHTML = '';
-    $('slotsWrap').appendChild(el('p', { class: 'text-muted mb-0' }, 'No exam cycles yet. Create one in Admin > Sessions & Cycles.'));
+  cycleId = setupCyclePicker(cyclesRes.data, (id) => {
+    cycleId = id;
+    load().catch((err) => { console.error(err); toast(errorMessage(err, 'Could not load this exam'), 'error'); });
+  });
+  if (!cycleId) {
+    $('main').querySelectorAll('.card-surface, .toolbar').forEach((n) => n.remove());
+    $('main').appendChild(el('div', { class: 'notice' }, [el('span', {}, 'There is no exam yet.'), el('a', { href: '/admin/sessions-cycles', class: 'btn btn-sm btn-primary' }, 'Create an exam')]));
     return;
   }
-  if (!cycleId || !cycles.some((c) => c.id === cycleId)) cycleId = cycles[0].id;
-  select.value = String(cycleId);
-  select.addEventListener('change', async () => {
-    cycleId = Number(select.value);
-    await Promise.all([load(), renderUnavailability()]);
-  });
 
-  $('generateBtn').addEventListener('click', generate);
-  $('publishBtn').addEventListener('click', togglePublish);
-  $('settingsForm').addEventListener('submit', saveSettings);
-  $('rotDeptClear').addEventListener('click', () => {
+  $('generateBtn')?.addEventListener('click', generate);
+  $('publishBtn')?.addEventListener('click', togglePublish);
+  $('settingsForm')?.addEventListener('submit', saveSettings);
+  $('rotDeptClear')?.addEventListener('click', () => {
     $('rotDeptList').querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = false; });
     updateRotationSummary();
   });
-  $('slotSearch').addEventListener('input', renderSlots);
-  initTabs();
+  $('slotSearch')?.addEventListener('input', renderSlots);
   const seatingFile = $('seatingFile');
-  $('seatingUploadBtn').addEventListener('click', () => seatingFile.click());
-  seatingFile.addEventListener('change', async () => {
+  $('seatingUploadBtn')?.addEventListener('click', () => seatingFile.click());
+  seatingFile?.addEventListener('change', async () => {
     const file = seatingFile.files[0];
     seatingFile.value = '';
     if (file) await uploadSeating(file);
   });
-  ['chartPdf', 'attendancePdf', 'lettersPdf'].forEach((id) => $(id).addEventListener('click', (e) => {
-    e.preventDefault();
-    if ($(id).classList.contains('disabled')) return;
-    downloadPdfWithOptions($(id).getAttribute('href'));
-  }));
-  ['exportExcel', 'attendanceExcel'].forEach((id) => $(id).addEventListener('click', (e) => { if ($(id).classList.contains('disabled')) e.preventDefault(); }));
-  ['attDate', 'attSlot', 'attCentre'].forEach((id) => $(id).addEventListener('change', renderAttendanceFilter));
-  $('attFilterPdf').addEventListener('click', (e) => {
-    e.preventDefault();
-    if ($('attFilterPdf').classList.contains('disabled')) return;
-    downloadPdfWithOptions($('attFilterPdf').getAttribute('href'));
-  });
-  $('attFilterExcel').addEventListener('click', (e) => { if ($('attFilterExcel').classList.contains('disabled')) e.preventDefault(); });
+  ['attDate', 'attSlot', 'attCentre'].forEach((id) => $(id)?.addEventListener('change', renderAttendanceFilter));
+  bindDownload('chartPdf', true);
+  bindDownload('exportExcel', false);
+  bindDownload('attFilterPdf', true);
+  bindDownload('attFilterExcel', false);
 
-  await Promise.all([load(), renderUnavailability()]);
+  await load();
 }
 
 init().catch((err) => {
   console.error(err);
-  toast('Could not load the duties page. Please refresh.', 'error');
+  toast('Could not load this page. Please refresh.', 'error');
 });
 

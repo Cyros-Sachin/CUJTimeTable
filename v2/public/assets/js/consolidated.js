@@ -1,6 +1,7 @@
 import { apiGet, buildQuery } from './api.js';
 import { toast, ddmmyyyy, weekdayOf, examTypeLabel, el } from './ui.js';
 import { bindPdfDownload } from './pdf-options.js';
+import { setupCyclePicker } from './cycle.js';
 
 let meta = null;
 let view = 'list';
@@ -8,7 +9,7 @@ const pageSize = 20;
 
 const qs = new URLSearchParams(location.search);
 const state = {
-  cycle_id: qs.get('cycle_id') ? Number(qs.get('cycle_id')) : null,
+  cycle_id: null,
   exam_type: qs.get('exam_type') || null,
   department_id: qs.get('department_id') ? Number(qs.get('department_id')) : null,
   program_id: qs.get('program_id') ? Number(qs.get('program_id')) : null,
@@ -50,10 +51,8 @@ async function init() {
   bindPdfDownload(document.getElementById('exportZip'));
   ['exportSemAll', 'exportSemOdd', 'exportSemEven'].forEach((id) => bindPdfDownload(document.getElementById(id)));
 
-  if (!state.cycle_id && meta.cycles[0]) state.cycle_id = meta.cycles[0].id;
-  fillSelect(document.getElementById('cycleSelect'), meta.cycles.map((c) => ({ value: c.id, label: `${c.title} – ${c.month_year}` })), 'Select exam cycle…');
-  if (state.cycle_id) document.getElementById('cycleSelect').value = String(state.cycle_id);
-  document.getElementById('cycleSelect').addEventListener('change', (e) => { state.cycle_id = Number(e.target.value) || null; state.page = 1; apply(); });
+  state.cycle_id = setupCyclePicker(meta.cycles, (id) => { state.cycle_id = id; state.page = 1; apply(); });
+  if (state.program_id || state.semester || state.date_from || state.date_to) document.getElementById('moreFilters').classList.add('show');
 
   fillSelect(document.getElementById('deptFilter'), meta.departments.map((d) => ({ value: d.id, label: d.name })), 'All');
   if (state.department_id) document.getElementById('deptFilter').value = String(state.department_id);
@@ -113,13 +112,14 @@ async function apply() {
   const res = await apiGet(`/consolidated${buildQuery(filtersForExport())}`);
   lastResult = res;
   renderCurrent();
-  renderDayWise(res.meta.day_wise_summary || []);
   renderPagination(res.meta);
 }
 
 function renderCurrent() {
   if (!lastResult) return;
+  document.getElementById('pagination').classList.toggle('d-none', view === 'days');
   if (view === 'list') renderList(lastResult.data);
+  else if (view === 'days') renderDayWise(lastResult.meta.day_wise_summary || []);
   else renderCalendar(lastResult.data);
 }
 
@@ -127,21 +127,20 @@ function renderList(rows) {
   const wrap = document.getElementById('resultWrap');
   if (!rows.length) {
     wrap.innerHTML = '';
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No entries match these filters.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No papers match these filters.'));
     return;
   }
-  const headers = ['Date', 'Time', 'Department', 'Program', 'Sem', 'Type', 'Code', 'Course Name', 'Students'];
+  const headers = ['Date', 'Time', 'Department', 'Programme', 'Sem.', 'Type', 'Course', 'Students'];
   const table = el('table', { class: 'table align-middle mb-0' }, [
     el('thead', {}, el('tr', {}, headers.map((h) => el('th', {}, h)))),
     el('tbody', {}, rows.map((r) => el('tr', {}, [
-      el('td', {}, `${ddmmyyyy(r.exam_date)} (${weekdayOf(r.exam_date)})`),
+      el('td', { class: 'text-nowrap' }, [ddmmyyyy(r.exam_date), el('div', { class: 'text-muted' }, weekdayOf(r.exam_date))]),
       el('td', {}, r.time_slot_label),
       el('td', {}, r.department_name),
       el('td', {}, r.program_name),
       el('td', {}, String(r.semester)),
       el('td', {}, examTypeLabel(r.exam_type)),
-      el('td', {}, r.course_code),
-      el('td', {}, r.course_name),
+      el('td', {}, [el('div', { class: 'fw-semibold' }, r.course_name), el('div', { class: 'text-muted' }, r.course_code)]),
       el('td', {}, String(r.student_count)),
     ]))),
   ]);
@@ -153,7 +152,7 @@ function renderCalendar(rows) {
   const wrap = document.getElementById('resultWrap');
   if (!rows.length) {
     wrap.innerHTML = '';
-    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No entries to show for this view.'));
+    wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No papers match these filters.'));
     return;
   }
   const slotMap = new Map();
@@ -179,8 +178,8 @@ function renderCalendar(rows) {
 }
 
 function renderDayWise(dayWise) {
-  const wrap = document.getElementById('dayWiseWrap');
-  if (!dayWise.length) { wrap.innerHTML = ''; return; }
+  const wrap = document.getElementById('resultWrap');
+  if (!dayWise.length) { wrap.innerHTML = ''; wrap.appendChild(el('p', { class: 'text-muted mb-0' }, 'No papers match these filters.')); return; }
   const table = el('table', { class: 'table align-middle mb-0' }, [
     el('thead', {}, el('tr', {}, ['Date', 'Time', 'Papers', 'Students', 'Departments'].map((h) => el('th', {}, h)))),
     el('tbody', {}, dayWise.map((d) => el('tr', {}, [
@@ -192,8 +191,7 @@ function renderDayWise(dayWise) {
     ]))),
   ]);
   wrap.innerHTML = '';
-  wrap.appendChild(el('h3', { class: 'h6 fw-semibold mb-3' }, 'Day-wise summary'));
-  wrap.appendChild(el('div', { class: 'table-scroll' }, table));
+  wrap.appendChild(table);
 }
 
 function renderPagination(pageMeta) {

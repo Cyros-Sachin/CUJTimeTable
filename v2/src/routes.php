@@ -17,6 +17,7 @@ use App\Controllers\ProgramSheetController;
 use App\Controllers\StaffController;
 use App\Controllers\UploadController;
 use App\Core\Db;
+use App\Core\Pages;
 use App\Core\Response;
 
 /** @var App\Core\Router $router */
@@ -182,13 +183,13 @@ $router->delete('/api/duties/unavailability/{id}', [DutyController::class, 'dele
 $router->get('/', [PageController::class, 'home']);
 $router->get('/login', [PageController::class, 'login']);
 $router->get('/change-password', [PageController::class, 'changePassword']);
-$router->get('/dashboard', [PageController::class, 'dashboard']);
 $router->get('/entries/new', [PageController::class, 'entryForm']);
 $router->get('/entries/{id}/edit', [PageController::class, 'entryForm']);
-$router->get('/datesheets/program', [PageController::class, 'programDatesheet']);
-$router->get('/datesheets', [PageController::class, 'datesheets']);
-$router->get('/consolidated', [PageController::class, 'consolidated']);
-$router->get('/duties', [PageController::class, 'duties']);
-$router->get('/admin', [PageController::class, 'admin']);
+// Every other screen comes from the page list (Setup sub-pages share the /admin/{tab} route).
+foreach (Pages::all() as $key => $page) {
+    if ($key !== 'paper-add' && !isset($page['tab'])) {
+        $router->get($page['path'], static fn () => (new PageController())->page($key));
+    }
+}
 $router->get('/admin/{tab}', [PageController::class, 'admin']);
 $router->get('/logout', [PageController::class, 'logout']);
